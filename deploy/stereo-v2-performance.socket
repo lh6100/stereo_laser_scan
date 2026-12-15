@@ -1,0 +1,10 @@
+[Unit]
+Description=Scan governor lease
+[Socket]
+ListenStream=/run/stereo-v2-performance.sock
+SocketUser=pi
+SocketMode=0600
+Accept=yes
+MaxConnections=1
+[Install]
+WantedBy=sockets.target

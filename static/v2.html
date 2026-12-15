@@ -267,7 +267,7 @@
         </label>
         <label style="grid-column:span 2;">电机平滑控制模式
           <select id="control_mode">
-            <option value="MIT_SERVO" selected>MIT_SERVO C++ 1000Hz 高刚度（Kp=400, Kd=1.2, Ki=3 单程）</option>
+            <option value="POS_VEL" selected>POS_VEL 位置与速度上限 · C++ 1000 Hz 单程</option>
           </select>
         </label>
       </div>
@@ -2007,7 +2007,7 @@ function setDensity(mode, spd, step) {
   if (curExp > 10000 || curExp < 100) $("exposure_us").value = 9000;
   $("speed_rad_s").value = spd;
   $("step_deg").value = step;
-  $("control_mode").value = "MIT_SERVO";
+  $("control_mode").value = "POS_VEL";
   savePrefs();
 }
 

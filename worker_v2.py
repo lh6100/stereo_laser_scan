@@ -363,12 +363,13 @@ class Task:
             self.lib.engine_free(ptr)
 
     def capture(self,p):
-        from scanner import load_motor_limits, resolve_sweep_bounds, _load_dm_modules, build_sweep_motion
+        from scanner import load_motor_limits, resolve_sweep_bounds, _load_dm_modules
+        from pos_vel import run_position
         from config import camera_config_from_params, ROI_PRESETS
         from trigger_gpio import LaserTtlController,GpioTrigger
         from gige_camera import DualCameraSyncRig
         check(subprocess.run(["systemctl","is-active","stereo-laser-web.service"],capture_output=True).stdout.strip()==b"inactive","旧扫描服务未停止，拒绝接管")
-        check(p.get("control_mode","MIT_SERVO")=="MIT_SERVO" and p.get("one_way",True) is True,"仅支持单程 MIT_SERVO")
+        check(p.get("control_mode","POS_VEL")=="POS_VEL" and p.get("one_way",True) is True,"仅支持单程 POS_VEL")
         check(p.get("camera_mode") in ROI_PRESETS,"请选择已验证的相机 ROI")
         check(p.get("center_mode") in ("limits","current","zero","absolute"),"无效角度模式")
         cam,minimum=camera_config_from_params(p)
@@ -404,7 +405,7 @@ class Task:
         laser=LaserTtlController(129)
         laser.set_state(False)
         check(not laser.is_on(),"无法确认关光")
-        Driver,run,*paths=_load_dm_modules("/home/pi/dm-j4310-socketcan")
+        Driver,*_=_load_dm_modules("/home/pi/dm-j4310-socketcan")
         drv=Driver(channel="can0",motor_id=1,feedback_id=0,motor_type="4310")
         rig=DualCameraSyncRig(cam)
         rig.left.engine_consumer=rig.right.engine_consumer=True
@@ -421,9 +422,8 @@ class Task:
             )
             check(j.last > j.first, f"扫描区间无效: left={math.degrees(j.first):.2f}°, right={math.degrees(j.last):.2f}°")
             self.n=int((j.last-j.first)/j.step)+1
-            mode,path,preset,period=build_sweep_motion("MIT_SERVO",j.first,j.last,1,j.speed,.15,*paths)
-            check(mode=="MIT_SERVO" and period==.001,"C++ 电机后端不可用")
-            duration=(j.last-j.first)*2/j.speed+(bounds[1]-bounds[0])/path.approach_speed+10
+            mode,period="POS_VEL",.001
+            duration=(j.last-j.first)*2/j.speed+(bounds[1]-bounds[0])/.30+10
             with rig, GpioTrigger(128,.0003) as trigger:
                 self.roi=rig.roi_summary()
                 j.w,j.h=self.roi["width"],self.roi["height"]
@@ -436,20 +436,17 @@ class Task:
                 with open("/sys/class/gpio/gpio129/value","r+b",buffering=0) as ttl:
                     j.laser=ttl.fileno()
                     with self.pipeline() as ptr:
-                        path.engine_hooks=self.lib.engine_hooks(ptr)
+                        hooks=self.lib.engine_hooks(ptr)
                         def abort():
                             return self.stop.is_set() or bool(self.lib.engine_progress(ptr,(ct.c_int*3)()))
                         self.check()
-                        run(drv,j.speed,duration,.8,trajectory=path,cancelled=abort,control_mode=mode,
-                            max_speed_limit=path.approach_speed,loop_period=period,tune_preset=preset,
-                            servo_kp=400.,servo_kd=1.2,servo_ki_torq=3.,servo_torq_ff_limit=.35,
-                            soft_limits=bounds,stop_on_limit=False)
+                        self.timing=run_position(drv,j.first,j.last,j.speed,bounds,duration,
+                                                 self.path/"motor_cycles.csv",abort,hooks)
                         check(not abort(),"采集错误或已停止")
-                    self.timing=path.native_timing
                 self.extra=dict(camera_config=asdict(cam),camera_roi=self.roi,binning=cam.binning,
                     motor_backend="cpp",control_mode=mode,step_deg=math.degrees(j.step),speed_rad_s=j.speed,
                     motor_native_timing=self.timing,actual_bounds_rad=[j.first,j.last],center_rad=center,
-                    gains=dict(kp=400,kd=1.2,ki_torq=3,limit=.35),period_s=period,min_interval_s=j.min_dt,
+                    period_s=period,min_interval_s=j.min_dt,
                     packet_sizes=[rig.left.packet_size,rig.right.packet_size])
         finally:
             try:laser.set_state(False)

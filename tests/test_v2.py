@@ -102,7 +102,10 @@ class TestV2(unittest.TestCase):
                     self.assertTrue((a==20).all())
                 self.assertEqual(os.pread(j.laser,1,0),b'0')
 
-    def test_control_to_camera_to_storage(self):
+    def test_pos_vel_to_camera_to_storage(self):
+        self.test_control_to_camera_to_storage(True)
+
+    def test_control_to_camera_to_storage(self,position=False):
         from motor_driver import Telemetry
         lib=library()
         tmp=tempfile.TemporaryDirectory()
@@ -152,7 +155,20 @@ class TestV2(unittest.TestCase):
             try:
                 conf=Config(j.first,j.last,j.speed,.3,.05,4,.001,240,4.2,12.5,50,10,1,-.1,.1,1,True)
                 initial=Telemetry(1,0,1,"enabled",-.01,-.01,0,0,30,30,time.monotonic(),1)
+                if position:
+                    from motor_native import Trace,Cycle
+                    path.pos_vel=True
+                    path.trace=Trace((Cycle*4100)(),4100,0)
                 _run_thread(_load_library(),client,conf,initial,path,lambda:False,None,0)
+                if position:
+                    from pos_vel import dump_cycles
+                    dump_cycles(root/"cycles.csv",path.trace)
+                    self.assertEqual(path.trace.count,path.native_timing["ticks"])
+                    self.assertEqual(set(sim.ids),{0x101})
+                    self.assertEqual(path.trace.count+1,len((root/"cycles.csv").read_text().splitlines()))
+                    rows=path.trace.rows[:path.trace.count]
+                    self.assertEqual(sum(r.skipped for r in rows),path.native_timing["missed"])
+                    self.assertTrue(all(r.sent and r.send_end_ns>=r.send_start_ns>=r.wake_ns for r in rows))
                 self.assertGreater(path.native_timing['ticks'],1000)
                 miss=ct.c_int()
                 err=lib.engine_finish(ptr,ct.byref(miss))

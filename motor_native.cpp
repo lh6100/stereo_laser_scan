@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <ctime>
 #include <iterator>
+#include <cstring>
 
 #include <linux/can.h>
 #include <sys/socket.h>
@@ -28,6 +29,17 @@ struct Sample {
     Feedback feedback;
     double target_velocity, elapsed;
     int scanning;
+};
+
+// Owned and prefaulted by Python before enabling. No disk I/O in the servo loop.
+struct Cycle {
+    std::int64_t deadline_ns, wake_ns, send_start_ns, send_end_ns, feedback_ns;
+    double target_rad, actual_rad, reference_rad_s, limit_rad_s, velocity_rad_s, torque_nm;
+    std::uint64_t feedback_seq, skipped, cruise, sent;
+};
+struct Trace {
+    Cycle* rows;
+    std::uint64_t capacity, count;
 };
 
 struct Timing {
@@ -177,6 +189,7 @@ public:
         return true;
     }
 
+    bool in_scan_stage() const { return stage_ == 1; }
     bool sweep() const { return stage_ == 1 && dwell_until_ < 0; }
     double position() const { return position_; }
     double velocity() const { return velocity_; }
@@ -213,7 +226,7 @@ int read_control(int fd, std::int64_t now, std::int64_t& heartbeat) {
     return now - heartbeat > heartbeat_timeout ? -5 : 0;
 }
 
-int run_loop(int can_fd, int report_fd, const Config& config, Feedback feedback, Timing& timing, v2::Hooks* hooks=nullptr) {
+int run_loop(int can_fd, int report_fd, const Config& config, Feedback feedback, Timing& timing, v2::Hooks* hooks=nullptr, Trace* trace=nullptr) {
     const auto period = static_cast<std::int64_t>(config.period * second);
     const auto started = monotonic_ns();
     auto last_tick = started;
@@ -259,10 +272,10 @@ int run_loop(int can_fd, int report_fd, const Config& config, Feedback feedback,
             return -8;
         }
         const double dt = std::clamp(static_cast<double>(interval) / second, 0.0, 0.05);
-        if (timing.ticks > 0 && !path.tick(elapsed, dt, hooks!=nullptr)) {
+        if (timing.ticks > 0 && !path.tick(elapsed, dt, hooks || trace)) {
             return 0;
         }
-        if (hooks) {
+        if (hooks || trace) {
             const double sweep_vel_guard = std::max(0.65, config.speed * 6.0);
             if (feedback.unwrapped < config.lower - 0.015 || feedback.unwrapped > config.upper + 0.015 ||
                 std::abs(feedback.torque) > 3.5 || std::max(feedback.mos, feedback.rotor) >= 60 ||
@@ -273,7 +286,7 @@ int run_loop(int can_fd, int report_fd, const Config& config, Feedback feedback,
                     feedback.torque, feedback.mos, feedback.rotor, feedback.velocity, sweep_vel_guard, path.sweep() ? 1 : 0);
                 return -4;
             }
-            if (hooks->tick(hooks->ctx, feedback.position, feedback.velocity, feedback.timestamp,
+            if (hooks && hooks->tick(hooks->ctx, feedback.position, feedback.velocity, feedback.timestamp,
                             elapsed, path.velocity(), path.sweep(), path.scanning)) return -9;
         }
         double position = path.position();
@@ -288,7 +301,29 @@ int run_loop(int can_fd, int report_fd, const Config& config, Feedback feedback,
             const double pos_err = position - feedback.position;
             torq_integral = std::clamp(torq_integral + config.ki_torq * pos_err * dt, -ff_cap, ff_cap);
         }
-        if (!send_frame(can_fd, servo_frame(config, position, path.velocity(), torq_integral))) {
+        Cycle* row = nullptr;
+        if (trace) {
+            if (trace->count >= trace->capacity) return -10;
+            position = std::clamp(position, config.lower, config.upper);
+            if (feedback_age > 45000000 || std::abs(position-feedback.position) > 0.035)
+                return -11;
+            // Mode 2 uses absolute position and a positive velocity ceiling.
+            // Approach and scan share the time-based reference, including its ramps.
+            static_assert(sizeof(float)==4 && __BYTE_ORDER__==__ORDER_LITTLE_ENDIAN__);
+            const float payload[2] = {float(position),float(path.in_scan_stage() ? config.speed : config.approach)};
+            can_frame frame{};
+            frame.can_id = 0x100 + config.motor_id;
+            frame.len = sizeof(payload);
+            std::memcpy(frame.data,payload,sizeof(payload));
+            row = &trace->rows[trace->count++];
+            *row = {deadline,now,0,0,std::int64_t(feedback.timestamp*second),
+                    payload[0],feedback.position,path.velocity(),payload[1],feedback.velocity,
+                    feedback.torque,feedback.sequence,0,std::uint64_t(path.scanning),0};
+            row->send_start_ns = monotonic_ns();
+            row->sent = send_frame(can_fd,frame);
+            row->send_end_ns = monotonic_ns();
+            if (!row->sent) return -3;
+        } else if (!send_frame(can_fd, servo_frame(config, position, path.velocity(), torq_integral))) {
             return -3;
         }
         if (feedback_age >= 30'000'000 && now - last_query >= 30'000'000) {
@@ -316,6 +351,7 @@ int run_loop(int can_fd, int report_fd, const Config& config, Feedback feedback,
             const auto skipped = (finished - deadline) / period + 1;
             deadline += skipped * period;
             timing.missed += skipped;
+            if (row) row->skipped = skipped;
         }
     }
 }
@@ -375,5 +411,24 @@ extern "C" int motor_native_scan(int can_fd, int report_fd, const Config* config
     if (!send_frame(can_fd, disable) && status >= 0) {
         return -3;
     }
+    return status;
+}
+
+extern "C" int motor_pos_vel(int can_fd, int report_fd, const Config* config,
+                             const Feedback* initial, Timing* timing, v2::Hooks* h, Trace* trace) {
+    *timing = {};
+    if (!trace || !trace->rows || !trace->capacity || trace->count ||
+        !config->use_limits || !valid(*config) || config->left < config->lower ||
+        config->right > config->upper || initial->status != 1 ||
+        !std::isfinite(initial->position) || !std::isfinite(initial->unwrapped) ||
+        !std::isfinite(initial->timestamp)) return -1;
+    int status = run_loop(can_fd, report_fd, *config, *initial, *timing, h, trace);
+    if (h) h->off(h->ctx);
+    can_frame disable{};
+    disable.can_id = 0x100 + config->motor_id;
+    disable.len = 8;
+    std::fill_n(disable.data, 7, 0xff);
+    disable.data[7] = 0xfd;
+    if (!send_frame(can_fd,disable) && status>=0) return -3;
     return status;
 }

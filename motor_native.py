@@ -41,6 +41,18 @@ class Sample(ct.Structure):
     ]
 
 
+class Cycle(ct.Structure):
+    _fields_ = ([(s, ct.c_int64) for s in
+        "deadline_ns wake_ns send_start_ns send_end_ns feedback_ns".split()]
+        + [(s, ct.c_double) for s in
+        "target_rad actual_rad reference_rad_s limit_rad_s velocity_rad_s torque_nm".split()]
+        + [(s, ct.c_uint64) for s in "feedback_seq skipped cruise sent".split()])
+
+
+class Trace(ct.Structure):
+    _fields_ = [("rows", ct.POINTER(Cycle)), ("capacity", ct.c_uint64), ("count", ct.c_uint64)]
+
+
 class Timing(ct.Structure):
     _fields_ = [(name, ct.c_uint64) for name in (
         "ticks", "missed", "max_late_ns", "max_interval_ns",
@@ -50,6 +62,8 @@ class Timing(ct.Structure):
 _STANDARD_DATA_MASK = socket.CAN_EFF_FLAG | socket.CAN_RTR_FLAG | socket.CAN_SFF_MASK
 
 _ERRORS = {
+    -10: "逐周期日志容量不足",
+    -11: "POS_VEL 反馈超时或跟随偏差过大",
     -1: "C++ 电机循环参数或初始反馈无效",
     -2: "C++ 电机控制周期超时",
     -3: "C++ SocketCAN 收发异常",
@@ -72,6 +86,8 @@ def _load_library():
     scan = library.motor_native_scan
     scan.argtypes = run.argtypes + [ct.c_void_p]
     scan.restype = ct.c_int
+    library.motor_pos_vel.argtypes = scan.argtypes + [ct.POINTER(Trace)]
+    library.motor_pos_vel.restype = ct.c_int
     return library
 
 
@@ -127,9 +143,12 @@ def _run_thread(library, can_socket, config, status, path, cancelled, report, re
         def invoke():
             args = (can_socket.fileno(), native.fileno(), ct.byref(config), ct.byref(initial), ct.byref(timing))
             hooks = getattr(path, "engine_hooks", None)
+            if getattr(path,"pos_vel",False):
+                result.append(library.motor_pos_vel(*args, hooks, ct.byref(path.trace)))
+                return
             result.append(library.motor_native_scan(*args, hooks) if hooks else library.motor_native_run(*args))
 
-        thread = threading.Thread(target=run, name="stereo-mit-native")
+        thread = threading.Thread(target=run, name="stereo-motor")
         thread.start()
         last_report = -float("inf")
         try:

@@ -1,0 +1,10 @@
+[Unit]
+Description=Reserve CPU 7 from unbound workqueues and default IRQ placement
+Before=stereo-v2-engine.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/stereo-v2/shield.sh start
+ExecStop=/usr/local/lib/stereo-v2/shield.sh stop
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,12 @@
+[Unit]
+Description=Hold CPU 6/7 at performance for one motor scan
+[Service]
+Type=simple
+StandardInput=socket
+StandardOutput=socket
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/stereo-v2/governor.py
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/sys/devices/system/cpu/cpufreq/policy6 /run
+PrivateTmp=yes

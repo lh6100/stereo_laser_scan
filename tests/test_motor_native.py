@@ -26,6 +26,7 @@ class MotorSimulator:
         self.socket = socket
         self.socket.settimeout(0.05)
         self.commands = []
+        self.ids = []
         self.replies = True
         self.pos_lag_lsb = 0
         self.done = threading.Event()
@@ -37,12 +38,19 @@ class MotorSimulator:
             except TimeoutError:
                 continue
             can_id, length, data = FRAME.unpack(raw)
+            self.ids.append(can_id)
             assert length == 8
             if data == DISABLED:
                 self.commands.append((time.monotonic(), data))
                 return
             assert data != ARMED
-            if can_id == 1:
+            if can_id == 0x101:
+                self.commands.append((time.monotonic(), data))
+                pos, limit = struct.unpack("<ff", data)
+                assert 0 < limit <= .31
+                position = round((pos+12.5)*65535/25)
+                velocity = ZERO_VELOCITY
+            elif can_id == 1:
                 self.commands.append((time.monotonic(), data))
                 position = max(0, int.from_bytes(data[:2], "big") - self.pos_lag_lsb)
                 velocity = (data[2] << 4) | (data[3] >> 4)
