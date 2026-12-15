@@ -269,9 +269,10 @@ class Service(ScannerWebService):
             self._op_lock.release()
 
     def start_scan(self, params):
-        if params.get("control_mode", "POS_VEL") != "POS_VEL":
-            raise ValueError("当前仅支持 POS_VEL，请刷新页面")
-        return self.submit("L", dict(params, control_mode="POS_VEL"))
+        mode = params.get("control_mode", "MIT_RT")
+        if mode not in ("MIT_RT", "MIT_RT_COUNT", "POS_VEL"):
+            raise ValueError("未知控制模式，请刷新页面")
+        return self.submit("L", dict(params, control_mode=mode))
 
     def get_live_cloud(self, scan_id, *, cursor=0, gen=-1):
         if not re.fullmatch(r"scan_[0-9_]+", scan_id):

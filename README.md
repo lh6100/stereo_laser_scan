@@ -1,6 +1,6 @@
 # R6C 双目线扫 V2
 
-2026-12-15 · V2 已接管 8080，工作目录 /home/pi/stereo_laser_scan_v2。系统服务 stereo-v2-web 启动时会拉起 stereo-v2-engine，已启用 --live。原版 stereo-laser-web 已停用。已验证静止双目采集，尚未验收带激光的电机实扫。
+2026-12-15 · V2 已接管 8080，工作目录 /home/pi/stereo_laser_scan_v2。系统服务 stereo-v2-web 启动时会拉起 stereo-v2-engine，已启用 --live。原版 stereo-laser-web 已停用。已验证 MIT_RT 和固定位置码的双目实扫。
  
 当前 8080 启用了 STEREO_OPEN_WEB=1，免登录且不限制客户端 IP 或主机名。所有能访问该端口的设备均可操作扫描，仅在可信网络内使用。配置文件为 ~/.config/stereo-v2/operator.env。
  
@@ -10,7 +10,7 @@
 
 板端与开发机均跟踪 [main 分支](https://github.com/lh6100/stereo_laser_scan/tree/main)。推送不会自动更换板上运行的代码。
 
-- 在线扫描只使用 [POS_VEL](deploy/POS_VEL.md)，目标发送频率为 1000 Hz。电机线程使用 CPU 7 和 SCHED_FIFO 40。相机触发线程使用 CPU 6 和 SCHED_FIFO 30，独立输出 300 μs 脉冲。仓库不含 PREEMPT_RT 内核。
+- 在线扫描默认使用 [MIT_RT](deploy/POS_VEL.md)，可选 MIT_RT_COUNT 和 POS_VEL，目标发送频率为 1000 Hz。电机线程使用 CPU 7 和 SCHED_FIFO 40。相机触发线程使用 CPU 6 和 SCHED_FIFO 30，独立输出 300 μs 脉冲。仓库不含 PREEMPT_RT 内核。
 - 系统服务使用 deploy/stereo-v2-engine.service 和 deploy/stereo-v2-web.service。deploy/rt.conf 对应 /etc/systemd/system/stereo-v2-engine.service.d/50-rt.conf。修改服务配置后需单独更新已安装的文件并重新加载 systemd 配置。
 - 标定、限位、模型、外部电机驱动与 Python 环境在板上单独维护。新克隆需要配置这些依赖。请保留 Git 忽略的设备参数和扫描数据。
 - 更新前执行 `git status --short`、`git fetch origin` 和 `git diff HEAD..origin/main` 检查本地与远端差异。确认任务已结束、电机停止、激光关闭，再停止两个 V2 服务。使用 `git pull --ff-only origin main` 更新，执行 `make -B -j3` 重建。运动轨迹和单元测试通过后再启动 stereo-v2-web 并确认两项服务正常。

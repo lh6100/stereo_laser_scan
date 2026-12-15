@@ -372,7 +372,9 @@ class Task:
         from trigger_gpio import LaserTtlController,GpioTrigger
         from gige_camera import DualCameraSyncRig
         check(subprocess.run(["systemctl","is-active","stereo-laser-web.service"],capture_output=True).stdout.strip()==b"inactive","旧扫描服务未停止，拒绝接管")
-        check(p.get("control_mode","POS_VEL")=="POS_VEL" and p.get("one_way",True) is True,"仅支持单程 POS_VEL")
+        mode = p.get("control_mode", "MIT_RT")
+        check(mode in ("MIT_RT","MIT_RT_COUNT","POS_VEL") and p.get("one_way",True) is True,
+              "请使用单程 MIT_RT、MIT_RT_COUNT 或 POS_VEL")
         check(p.get("camera_mode") in ROI_PRESETS,"请选择已验证的相机 ROI")
         check(p.get("center_mode") in ("limits","current","zero","absolute"),"无效角度模式")
         cam,minimum=camera_config_from_params(p)
@@ -425,7 +427,7 @@ class Task:
             )
             check(j.last > j.first, f"扫描区间无效: left={math.degrees(j.first):.2f}°, right={math.degrees(j.last):.2f}°")
             self.n=int((j.last-j.first)/j.step)+1
-            mode,period="POS_VEL",.001
+            period=.001
             duration=(j.last-j.first)*2/j.speed+(bounds[1]-bounds[0])/.05+10
             with rig, GpioTrigger(128,.0003) as trigger:
                 self.roi=rig.roi_summary()
@@ -444,7 +446,7 @@ class Task:
                             return self.stop.is_set() or bool(self.lib.engine_progress(ptr,(ct.c_int*3)()))
                         self.check()
                         self.timing=run_position(drv,j.first,j.last,j.speed,bounds,duration,
-                                                 self.path/"motor_cycles.csv",abort,hooks)
+                                                 self.path/"motor_cycles.csv",abort,hooks,control_mode=mode)
                         check(not abort(),"采集错误或已停止")
                 self.extra=dict(camera_config=asdict(cam),camera_roi=self.roi,binning=cam.binning,
                     motor_backend="cpp",control_mode=mode,step_deg=math.degrees(j.step),speed_rad_s=j.speed,

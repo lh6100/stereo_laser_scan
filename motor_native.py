@@ -63,7 +63,7 @@ _STANDARD_DATA_MASK = socket.CAN_EFF_FLAG | socket.CAN_RTR_FLAG | socket.CAN_SFF
 
 _ERRORS = {
     -10: "逐周期日志容量不足",
-    -11: "POS_VEL 反馈超时或跟随偏差过大",
+    -11: "电机反馈超时或跟随偏差过大",
     -1: "C++ 电机循环参数或初始反馈无效",
     -2: "C++ 电机控制周期超时",
     -3: "C++ SocketCAN 收发异常",
@@ -88,6 +88,8 @@ def _load_library():
     scan.restype = ct.c_int
     library.motor_pos_vel.argtypes = scan.argtypes + [ct.POINTER(Trace)]
     library.motor_pos_vel.restype = ct.c_int
+    library.motor_mit_rt.argtypes = library.motor_pos_vel.argtypes + [ct.c_int]
+    library.motor_mit_rt.restype = ct.c_int
     return library
 
 
@@ -143,6 +145,9 @@ def _run_thread(library, can_socket, config, status, path, cancelled, report, re
         def invoke():
             args = (can_socket.fileno(), native.fileno(), ct.byref(config), ct.byref(initial), ct.byref(timing))
             hooks = getattr(path, "engine_hooks", None)
+            if getattr(path, "mit_rt", False):
+                result.append(library.motor_mit_rt(*args, hooks, ct.byref(path.trace), int(path.fixed_count)))
+                return
             if getattr(path,"pos_vel",False):
                 result.append(library.motor_pos_vel(*args, hooks, ct.byref(path.trace)))
                 return

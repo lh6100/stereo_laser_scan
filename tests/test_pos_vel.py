@@ -23,14 +23,14 @@ class TestPosition(TestCase):
         self.addCleanup(self.temp.cleanup)
         self.out = Path(self.temp.name)/"cycles.csv"
 
-    def invoke(self, native):
+    def invoke(self, native, mode="POS_VEL"):
         bus=MagicMock()
         bus.__enter__.return_value.recv.side_effect=BlockingIOError()
         with patch("pos_vel.performance",return_value=nullcontext()), \
              patch("pos_vel.socket.socket",return_value=bus), \
              patch("pos_vel._load_library"), patch("pos_vel._run_thread",side_effect=native), \
              patch.dict("os.environ",STEREO_MOTOR_CPU="7",STEREO_MOTOR_FIFO="40"):
-            run_position(self.d,-.5,-.4,.038,(-.55,-.35),6,self.out,lambda:False)
+            run_position(self.d,-.5,-.4,.038,(-.55,-.35),6,self.out,lambda:False,control_mode=mode)
 
     def test_stop_and_restore_on_loop_failure(self):
         with self.assertRaisesRegex(RuntimeError,"fault"):
@@ -40,6 +40,17 @@ class TestPosition(TestCase):
         self.d.send_pos_vel_command.assert_called_once_with(-.4,0.)
         self.assertEqual([c.args for c in self.d.write_register_verified.call_args_list],
                          [(9,4000),(10,2),(10,1),(9,0)])
+
+    def test_mit_fault_disables_before_restoring_pos_vel(self):
+        self.d.read_register_fresh.side_effect = {10:2, 9:0}.__getitem__
+        with self.assertRaisesRegex(RuntimeError,"fault"):
+            self.invoke(RuntimeError("fault"),"MIT_RT_COUNT")
+        self.d.send_mit_servo.assert_called_once_with(-.4,0.,400.,1.2)
+        self.d.send_pos_vel_command.assert_not_called()
+        self.assertEqual(self.d.enable_and_wait.call_args.kwargs["control_mode"],1)
+        self.d.stop.assert_called_once()
+        self.assertEqual([c.args for c in self.d.write_register_verified.call_args_list],
+                         [(9,4000),(10,1),(10,2),(9,0)])
 
     def test_reject_register_like_status_before_enable(self):
         fb=self.d.poll_status.return_value

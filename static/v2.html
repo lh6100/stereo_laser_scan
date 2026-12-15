@@ -267,7 +267,9 @@
         </label>
         <label style="grid-column:span 2;">电机平滑控制模式
           <select id="control_mode">
-            <option value="POS_VEL" selected>POS_VEL 位置与速度上限 · C++ 1000 Hz 单程</option>
+            <option value="MIT_RT" selected>MIT_RT · 时间轨迹 · 1000 Hz</option>
+            <option value="MIT_RT_COUNT">MIT_RT · 固定增量 1 个 MIT 位置码 · 1000 Hz</option>
+            <option value="POS_VEL">POS_VEL 位置与速度上限 · C++ 1000 Hz 单程</option>
           </select>
         </label>
       </div>
@@ -1974,7 +1976,7 @@ function savePrefs() {
       const el = $(id);
       if (el) data[id] = el.value;
     }
-    localStorage.setItem(PREFS_KEY, JSON.stringify(data));
+    localStorage.setItem(PREFS_KEY, JSON.stringify({...data, mitRtAvailable:true}));
   } catch (e) {}
 }
 
@@ -1984,6 +1986,8 @@ function loadPrefs() {
     if (!raw) return;
     const data = JSON.parse(raw);
     if (!data || typeof data !== "object") return;
+    // Preserve camera and limit preferences, migrate the previous POS_VEL-only selection once.
+    if (!data.mitRtAvailable) data.control_mode = "MIT_RT";
     hasSavedCenterMode = typeof data.center_mode === "string" && data.center_mode.length > 0;
     for (const id of PREF_IDS) {
       const el = $(id);
@@ -2007,7 +2011,6 @@ function setDensity(mode, spd, step) {
   if (curExp > 10000 || curExp < 100) $("exposure_us").value = 9000;
   $("speed_rad_s").value = spd;
   $("step_deg").value = step;
-  $("control_mode").value = "POS_VEL";
   savePrefs();
 }
 

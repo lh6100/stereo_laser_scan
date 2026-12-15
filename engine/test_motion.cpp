@@ -17,6 +17,19 @@ int main(){
         }
     }
     assert(std::abs(x-b)<1e-10 && !cruise && grid.next==grid.count() && grid.skipped==0);
+    v2::CountRamp count(.038, .001, 12.5);
+    int previous=30000, last_change=0, changes=0;
+    for(int i=0; i<=14000; ++i){
+        int next=count.tick(30000);
+        if(next!=previous){
+            assert(next==previous+1);
+            assert(i-last_change==10 || i-last_change==11);
+            ++changes;
+            last_change=i;
+        }
+        previous=next;
+    }
+    assert(changes==int(14*.038*65535/25));
     v2::Grid gap{0,.1,1};
     assert(!gap.cross(.1,false,goal));
     assert(gap.cross(.35,true,goal) && gap.skipped==3 && !gap.cross(.35,true,goal));

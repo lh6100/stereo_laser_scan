@@ -105,6 +105,12 @@ class TestV2(unittest.TestCase):
     def test_pos_vel_to_camera_to_storage(self):
         self.test_control_to_camera_to_storage(True)
 
+    def test_mit_rt_to_camera_to_storage(self):
+        self.test_control_to_camera_to_storage("MIT_RT")
+
+    def test_mit_count_to_camera_to_storage(self):
+        self.test_control_to_camera_to_storage("MIT_RT_COUNT")
+
     def test_control_to_camera_to_storage(self,position=False):
         from motor_driver import Telemetry
         lib=library()
@@ -157,16 +163,24 @@ class TestV2(unittest.TestCase):
                 initial=Telemetry(1,0,1,"enabled",-.01,-.01,0,0,30,30,time.monotonic(),1)
                 if position:
                     from motor_native import Trace,Cycle
-                    path.pos_vel=True
+                    path.pos_vel=position is True
+                    path.mit_rt=not path.pos_vel
+                    path.fixed_count=position=="MIT_RT_COUNT"
                     path.trace=Trace((Cycle*4100)(),4100,0)
                 _run_thread(_load_library(),client,conf,initial,path,lambda:False,None,0)
                 if position:
                     from pos_vel import dump_cycles
                     dump_cycles(root/"cycles.csv",path.trace)
                     self.assertEqual(path.trace.count,path.native_timing["ticks"])
-                    self.assertEqual(set(sim.ids),{0x101})
+                    self.assertEqual(set(sim.ids),{0x101 if path.pos_vel else 1})
                     self.assertEqual(path.trace.count+1,len((root/"cycles.csv").read_text().splitlines()))
                     rows=path.trace.rows[:path.trace.count]
+                    if path.mit_rt:
+                        wire=[int.from_bytes(data[:2],"big") for _, data in sim.commands if data!=DISABLED]
+                        self.assertEqual(wire,[round((r.target_rad+12.5)*65535/25) for r in rows])
+                        if path.fixed_count:
+                            codes=[p for p,r in zip(wire,rows) if r.cruise]
+                            self.assertEqual(set(b-a for a,b in zip(codes,codes[1:])),{0,1})
                     self.assertEqual(sum(r.skipped for r in rows),path.native_timing["missed"])
                     self.assertTrue(all(r.sent and r.send_end_ns>=r.send_start_ns>=r.wake_ns for r in rows))
                 self.assertGreater(path.native_timing['ticks'],1000)

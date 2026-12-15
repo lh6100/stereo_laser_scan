@@ -226,7 +226,7 @@ int read_control(int fd, std::int64_t now, std::int64_t& heartbeat) {
     return now - heartbeat > heartbeat_timeout ? -5 : 0;
 }
 
-int run_loop(int can_fd, int report_fd, const Config& config, Feedback feedback, Timing& timing, v2::Hooks* hooks=nullptr, Trace* trace=nullptr) {
+int run_loop(int can_fd, int report_fd, const Config& config, Feedback feedback, Timing& timing, v2::Hooks* hooks=nullptr, Trace* trace=nullptr, bool mit=false, bool fixed=false) {
     const auto period = static_cast<std::int64_t>(config.period * second);
     const auto started = monotonic_ns();
     auto last_tick = started;
@@ -234,6 +234,7 @@ int run_loop(int can_fd, int report_fd, const Config& config, Feedback feedback,
     auto deadline = started;
     auto heartbeat = started;
     OneWayPath path(config, feedback.position);
+    v2::CountRamp count(config.speed, config.period, config.pmax);
     double torq_integral = 0.0;
     const double ff_cap = std::min(config.torq_ff_limit, config.tmax);
     while (true) {
@@ -272,7 +273,8 @@ int run_loop(int can_fd, int report_fd, const Config& config, Feedback feedback,
             return -8;
         }
         const double dt = std::clamp(static_cast<double>(interval) / second, 0.0, 0.05);
-        if (timing.ticks > 0 && !path.tick(elapsed, dt, hooks || trace)) {
+        if (timing.ticks > 0 && !path.tick(fixed ? timing.ticks*config.period : elapsed,
+                                          fixed ? config.period : dt, hooks || trace)) {
             return 0;
         }
         if (hooks || trace) {
@@ -307,17 +309,34 @@ int run_loop(int can_fd, int report_fd, const Config& config, Feedback feedback,
             position = std::clamp(position, config.lower, config.upper);
             if (feedback_age > 45000000 || std::abs(position-feedback.position) > 0.035)
                 return -11;
-            // Mode 2 uses absolute position and a positive velocity ceiling.
-            // Approach and scan share the time-based reference, including its ramps.
-            static_assert(sizeof(float)==4 && __BYTE_ORDER__==__ORDER_LITTLE_ENDIAN__);
-            const float payload[2] = {float(position),float(path.in_scan_stage() ? config.speed : config.approach)};
             can_frame frame{};
-            frame.can_id = 0x100 + config.motor_id;
-            frame.len = sizeof(payload);
-            std::memcpy(frame.data,payload,sizeof(payload));
+            double target, ceiling = 0;
+            if (mit) {
+                frame = servo_frame(config, position, path.velocity(), torq_integral);
+                int code = (frame.data[0] << 8) | frame.data[1];
+                if (fixed && path.scanning) code = count.tick(code);
+                // Both edge setpoints must be representable inside the software limits.
+                const double scale = 65535 / (2*config.pmax);
+                const int low = std::ceil((config.lower+config.pmax)*scale);
+                const int high = std::floor((config.upper+config.pmax)*scale);
+                if (low > high) return -1;
+                code = std::clamp(code, low, high);
+                frame.data[0] = code >> 8;
+                frame.data[1] = code & 0xff;
+                target = decode(code, config.pmax, 65535);
+                if (std::abs(target-feedback.position) > 0.035) return -11;
+            } else {
+                static_assert(sizeof(float)==4 && __BYTE_ORDER__==__ORDER_LITTLE_ENDIAN__);
+                const float payload[2] = {float(position),float(path.in_scan_stage() ? config.speed : config.approach)};
+                frame.can_id = 0x100 + config.motor_id;
+                frame.len = sizeof(payload);
+                std::memcpy(frame.data,payload,sizeof(payload));
+                target = payload[0];
+                ceiling = payload[1];
+            }
             row = &trace->rows[trace->count++];
             *row = {deadline,now,0,0,std::int64_t(feedback.timestamp*second),
-                    payload[0],feedback.position,path.velocity(),payload[1],feedback.velocity,
+                    target,feedback.position,path.velocity(),ceiling,feedback.velocity,
                     feedback.torque,feedback.sequence,0,std::uint64_t(path.scanning),0};
             row->send_start_ns = monotonic_ns();
             row->sent = send_frame(can_fd,frame);
@@ -414,7 +433,7 @@ extern "C" int motor_native_scan(int can_fd, int report_fd, const Config* config
     return status;
 }
 
-extern "C" int motor_pos_vel(int can_fd, int report_fd, const Config* config,
+static int traced_motion(bool mit, bool fixed, int can_fd, int report_fd, const Config* config,
                              const Feedback* initial, Timing* timing, v2::Hooks* h, Trace* trace) {
     *timing = {};
     if (!trace || !trace->rows || !trace->capacity || trace->count ||
@@ -422,13 +441,25 @@ extern "C" int motor_pos_vel(int can_fd, int report_fd, const Config* config,
         config->right > config->upper || initial->status != 1 ||
         !std::isfinite(initial->position) || !std::isfinite(initial->unwrapped) ||
         !std::isfinite(initial->timestamp)) return -1;
-    int status = run_loop(can_fd, report_fd, *config, *initial, *timing, h, trace);
+    if (mit && (config->lower < -config->pmax || config->upper > config->pmax ||
+                config->period != 0.001 || config->speed*config->period*65535 > 2*config->pmax)) return -1;
+    int status = run_loop(can_fd, report_fd, *config, *initial, *timing, h, trace, mit, fixed);
     if (h) h->off(h->ctx);
     can_frame disable{};
-    disable.can_id = 0x100 + config->motor_id;
+    disable.can_id = (mit ? 0 : 0x100) + config->motor_id;
     disable.len = 8;
     std::fill_n(disable.data, 7, 0xff);
     disable.data[7] = 0xfd;
     if (!send_frame(can_fd,disable) && status>=0) return -3;
     return status;
+}
+
+extern "C" int motor_pos_vel(int fd, int report, const Config* cfg, const Feedback* initial,
+                             Timing* timing, v2::Hooks* h, Trace* trace) {
+    return traced_motion(false, false, fd, report, cfg, initial, timing, h, trace);
+}
+
+extern "C" int motor_mit_rt(int fd, int report, const Config* cfg, const Feedback* initial,
+                            Timing* timing, v2::Hooks* h, Trace* trace, int fixed) {
+    return traced_motion(true, fixed != 0, fd, report, cfg, initial, timing, h, trace);
 }

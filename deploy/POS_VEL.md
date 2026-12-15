@@ -1,8 +1,12 @@
-# V2 单程 POS_VEL
+# V2 单程实时控制
 
-在线扫描固定使用模式 2，沿时间轨迹每毫秒发送绝对位置和正速度上限。到起点的速度上限为 0.05 rad/s（扫描速度更高时与其相同），扫描和终点保持使用扫描速度上限。电机内部增益保持原值。模式和看门狗只在 RAM 临时设置，收到失能确认后恢复。旧 MIT 模块保留给离线回归测试，V2 不提供 MIT 运动入口。
+网页和在线任务默认 MIT_RT，三种模式均使用 1 kHz 单程控制、相同的反馈保护、扫描限位和独立相机触发。仅在扫描时临时设置模式和看门狗，确认失能后恢复。旧网页请刷新，密度预设保留当前控制模式。
 
-每个实扫目录的 motor_cycles.csv 使用 CLOCK_MONOTONIC。deadline_ns、wake_ns 是计划和实际唤醒时间，send_start_ns、send_end_ns 围住 SocketCAN send 调用，不能用于测量总线真实发帧时刻。feedback_ns 是主机读取反馈的循环时间。反馈序号重复表示沿用了上一条状态。target_rad 是发出的浮点位置，reference_rad_s 为轨迹速度，limit_rad_s 为模式 2 速度上限。actual_rad、velocity_rad_s、torque_nm 是最新反馈。skipped 是该行后跳过的周期数。周期缓存预分配，停机后写盘，进程遭强制终止时缓存可能丢失。
+MIT_RT 和 MIT_RT_COUNT 使用模式 1。Kp=400，Kd=1.2，匀速段位置误差积分系数为 3，前馈力矩限幅 0.35 Nm。MIT_RT 按实际经过的时间生成位置。MIT_RT_COUNT 按已发送的周期数推进轨迹，匀速段从首个位置码累加，每周期累加 speed × 0.001 × 65535 / (2 × pmax)，满 1 才前进一个 MIT 位置码。迟到不突发补发。接近起点和加减速段仍按轨迹生成位置。pmax=12.5 rad 时每码约 0.02186°，0.038 rad/s 下约每 10 或 11 个周期推进一码。该码是 MIT 绝对位置字段的单位，与转子编码器的原始计数不同。相机仍按反馈角度触发。
+
+POS_VEL 使用模式 2，沿时间轨迹每毫秒发送绝对位置和正速度上限。到起点的速度上限为 0.05 rad/s（扫描速度更高时与其相同），扫描和终点保持使用扫描速度上限。电机内部增益保持原值。
+
+每个实扫目录的 motor_cycles.csv 使用 CLOCK_MONOTONIC。deadline_ns、wake_ns 是计划和实际唤醒时间，send_start_ns、send_end_ns 围住 SocketCAN send 调用，不能用于测量总线真实发帧时刻。feedback_ns 是主机读取反馈的循环时间。反馈序号重复表示沿用了上一条状态。target_rad 记录发送的位置（MIT 按发出的码值反算，POS_VEL 为实际浮点值），mit_position_code 是 MIT 位置码，POS_VEL 时为空。reference_rad_s 为轨迹速度，limit_rad_s 为模式 2 速度上限，MIT 时为 0。actual_rad、velocity_rad_s、torque_nm 是最新反馈。skipped 是该行后跳过的周期数。周期缓存预分配，停机后写盘，进程遭强制终止时缓存可能丢失。
 
 ## R6C 部署
 

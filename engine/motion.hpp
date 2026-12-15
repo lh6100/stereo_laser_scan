@@ -21,6 +21,21 @@ struct Profile {
         x=up?start+offset(s):end-offset(s);
     }
 };
+// Absolute count and fractional carry in units of 1e-9 MIT codes.
+// Use transmitted ticks so a late wake never causes a burst of steps.
+struct CountRamp {
+    static constexpr std::int64_t scale = 1000000000;
+    std::int64_t increment, phase = 0;
+    int code = -1;
+    CountRamp(double speed, double period, double pmax)
+        : increment(std::llround(speed*period*65535/(2*pmax)*scale)) {}
+    int tick(int initial) {
+        if (code < 0) { code = initial; return code; }
+        phase += increment;
+        if (phase >= scale) { phase -= scale; ++code; }
+        return code;
+    }
+};
 struct Grid {
     double origin=0,step=0,limit=0;
     int next=0,skipped=0;
