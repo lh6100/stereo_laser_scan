@@ -4,7 +4,7 @@
 /results/
 /scans/
 /calib_result/
-/models/
+/models
 /stereo_calib.*
 /motor_limits.json*
 /device.lock

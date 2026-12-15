@@ -6,7 +6,18 @@
  
  回退前确认任务已结束且激光关闭。执行 sudo systemctl disable --now stereo-v2-web，然后 sudo systemctl stop stereo-v2-engine，最后 sudo systemctl enable --now stereo-laser-web。
  
- 以下保留原并行验证版的开发记录，涉及用户服务、启动方式及监听端口的旧说明不适用于当前部署。
+## 当前 Git 部署
+
+板端与开发机均跟踪 [main 分支](https://github.com/lh6100/stereo_laser_scan/tree/main)。推送不会自动更换板上运行的代码。
+
+- MIT_SERVO 的目标发送频率为 1000 Hz。电机线程使用 CPU 7 和 SCHED_FIFO 40。相机触发线程使用 CPU 6 和 SCHED_FIFO 30，独立输出 300 μs 脉冲。仓库不含 PREEMPT_RT 内核。
+- 系统服务使用 deploy/stereo-v2-engine.service 和 deploy/stereo-v2-web.service。deploy/rt.conf 对应 /etc/systemd/system/stereo-v2-engine.service.d/50-rt.conf。修改服务配置后需单独更新已安装的文件并重新加载 systemd 配置。
+- 标定、限位、模型、外部电机驱动与 Python 环境在板上单独维护。新克隆需要配置这些依赖。请保留 Git 忽略的设备参数和扫描数据。
+- 更新前执行 `git status --short`、`git fetch origin` 和 `git diff HEAD..origin/main` 检查本地与远端差异。确认任务已结束、电机停止、激光关闭，再停止两个 V2 服务。使用 `git pull --ff-only origin main` 更新，执行 `make -B -j3` 重建。运动轨迹和单元测试通过后再启动 stereo-v2-web 并确认两项服务正常。
+
+## 历史开发记录
+
+以下保留早期并行验证版记录。服务、端口、功能和控制频率以本页上方的当前部署说明为准。
 
 ## 启动和使用
 
