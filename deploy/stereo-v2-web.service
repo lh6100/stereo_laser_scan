@@ -1,0 +1,21 @@
+[Unit]
+Description=NanoPi V2 open LAN web on 8080 and 8082
+Requires=stereo-v2-engine.service
+After=stereo-v2-engine.service network.target stereo-laser-web.service
+Conflicts=stereo-laser-web.service
+
+[Service]
+User=pi
+Group=pi
+SupplementaryGroups=dialout
+WorkingDirectory=/home/pi/stereo_laser_scan_v2
+Environment=PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 STEREO_PORT=8082 STEREO_OPEN_WEB=1 PYTHONPATH=/home/pi/dm-j4310-socketcan
+EnvironmentFile=-/home/pi/.config/stereo-v2/operator.env
+UMask=0077
+ExecStart=/home/pi/dm-socketcan-migration/.venv/bin/python -B web_v2.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,80 @@
+# R6C 双目线扫 V2
+
+2026-12-15 · V2 已接管 8080，工作目录 /home/pi/stereo_laser_scan_v2。系统服务 stereo-v2-web 启动时会拉起 stereo-v2-engine，已启用 --live。原版 stereo-laser-web 已停用。已验证静止双目采集，尚未验收带激光的电机实扫。
+ 
+当前 8080 启用了 STEREO_OPEN_WEB=1，免登录且不限制客户端 IP 或主机名。所有能访问该端口的设备均可操作扫描，仅在可信网络内使用。配置文件为 ~/.config/stereo-v2/operator.env。
+ 
+ 回退前确认任务已结束且激光关闭。执行 sudo systemctl disable --now stereo-v2-web，然后 sudo systemctl stop stereo-v2-engine，最后 sudo systemctl enable --now stereo-laser-web。
+ 
+ 以下保留原并行验证版的开发记录，涉及用户服务、启动方式及监听端口的旧说明不适用于当前部署。
+
+## 启动和使用
+
+Windows 在本目录运行以下命令，按 SSH 的提示登录，保留窗口。脚本使用本机 known_hosts 中已核验的板端别名。然后在浏览器打开 http://127.0.0.1:8082 。若本地端口冲突，可单独改 SSH 转发的本地端口。关闭隧道不影响已启动的板端任务。
+
+```powershell
+.\Open-V2.ps1
+```
+
+管理页面打开后应显示设备模式。不要把端口转发给其他网络用户。
+
+1. 在历史图像回放中选择 scan_20261211_060352。保持两个复选框不选，以历史摘要的阈值、深度范围及垂直补偿重算。
+2. 勾选中值扣背景、垂直补偿置零，再建立独立任务。查看远处条纹、近处弱线和截面数。7 m 是诊断分界，未在算法中统一裁剪。
+3. 在 V2 重建结果选择查看、下载、拟合、滤波、上采样或网格导出。原始扫描来自 /home/pi/scans，只读。删除操作只作用于 V2 结果。融合读取独立的 measured.ply，禁止使用带风险标记的输入。
+4. “停止 V2 任务”只请求停止新引擎任务，不能用于停止 8080 正在执行的工作，也不能代替现场急停。
+
+## 板端命令
+
+```bash
+cd /home/pi/stereo_laser_scan_v2
+PY=/home/pi/dm-socketcan-migration/.venv/bin/python
+systemctl status stereo-v2-engine stereo-v2-web
+"$PY" cli.py caps
+"$PY" cli.py status
+"$PY" cli.py replay scan_20261211_060352 --background --zero-dy
+"$PY" cli.py stop
+```
+
+停止 V2 时先等待任务退出，再运行下列命令。旧版服务不依赖这两个进程。
+
+```bash
+sudo systemctl stop stereo-v2-web stereo-v2-engine
+```
+
+## 组件与边界
+
+- engine/server.cpp 是独立 C++17 服务。使用用户私有的 Unix SOCK_SEQPACKET 套接字和独占锁，串行接收任务，管理子进程、状态、取消和异常退出。请求为 STATUS、CAPS、STOP 或 R 后接 JSON。默认拒绝硬件任务。临时状态保存在内存中，任务退出后只发布完成的目录。
+- worker_v2.py 在隔离的任务子进程内加载标定、计算校正映射、调用板上原有 Python 设备协议初始化和停机流程。每帧数据不通过 Python 消息队列。设备访问与 Web 进程分开。
+- engine/pipeline.cpp 是两种输入共用的 C++ 流水线。历史模式从磁盘读 PNG，设备模式消费 gige_rx_native.cpp 句柄。校验图像尺寸、块号、包序、帧间隔。16 个双目槽、3 个工作线程负责写图及三角化，按触发编号依序发布。回放满队列等待，设备模式满队列中止。16 槽仅指图像环，标定映射、GigE 队列、临时数组和点云另计。
+- motor_native.cpp 与 engine/motion.hpp 承担单程 MIT_SERVO 控制、三次平滑速度函数的解析积分、恒速段及固定角网格。400 Hz 是主机发送设定，反馈分辨率未变。网格以恒速段起点为基准，端部留加减速距离。0.025 rad/s 和 0.35 s 时每端约 0.251°，6° 总行程内恒速窗口约 5.50°。不会向已示教限位外扩展。曝光中点只做估计。
+- 实时硬件路径使用已核验的外部 /home/pi/dm-j4310-socketcan 驱动设置看门狗、使能、停机和恢复寄存器。角度触发和 TTL 写入在 C++。可选试验性关光背景用三对平均。相机配置、标定和 PLY 汇总仍有 Python 逻辑。在线模式尚未实机验收。
+- reconstruct_native.cpp 负责三角化，engine 下的 filters、surface、npu、registration 分别负责滤波、曲面、RKNN 和配准。原有 CPU 后端保留。在线流程不自动用扫到的亮线更改标定。
+- web_v2.py 和 static/v2.html 复用旧版 WebGL 与后处理。读进度使用套接字，点云增量用文件映射，不用每帧 JSON 传原图。板端仍保留旧版模块用于兼容和测试。V2 禁止手动激光、在线标定、限位示教、预览和覆盖式重算，这些功能仍由原版管理。
+- 运行所用标定、模型及示教限位是建立 V2 时单独复制的快照，原版重新标定或更新限位后不会自动同步。机型相关的约 80 MB 标定文件、NPU 模型、外部电机仓库和 Python 环境均留在原板上，未打进源码包。
+
+## 输出与质量
+
+sessions/scan_* 保存 manifest.json、frames.csv、reconstruct_summary.json、measured.ply 及可后处理的 pointcloud.ply。回放原始记录在 manifest.records，frames.csv 的硬件字段仅在线采集有效。临时目录 .partial_* 不作为完成任务展示，异常任务保留供诊断。标定文件按 SHA-256 在 sessions/.calibration 去重。首轮全库回归保存在独立的 results 目录，未放入可融合的 sessions。程序不自动清理历史数据或未完成任务。
+
+原图完整性、重建是否完成、几何质量分别核验。原图包不完整时拒绝。缺原始完整性、原触发数与图像不符、历史或当前 |dy| ≥ 4 px、7 m 以外占比 >20%、非空帧不到一半、缺格、实验性扣背景等标记待复核。实际新采集也暂不自动放行融合。Web 对配准最低 fitness <0.30 或平均内点 RMSE >8 mm 的结果停止发布。这些初筛阈值需结合目标距离和工件调整，不能证明绝对精度。当前未提供人工绕过按钮。
+
+## 构建、测试与验收
+
+使用板端 g++、make、pkg-config、OpenCV 4 开发库和原 Python 虚拟环境。可选 RKNN 依赖 rknn_api.h、librknnrt.so 与 models。重新构建前先停止 V2，避免运行中替换动态库。
+
+```bash
+cd /home/pi/stereo_laser_scan_v2
+PY=/home/pi/dm-socketcan-migration/.venv/bin/python
+make -j3
+./motion-test
+PYTHONPATH=/home/pi/dm-j4310-socketcan OPENBLAS_NUM_THREADS=1 "$PY" -B -m unittest discover -s tests -v
+systemctl --user link "$PWD/deploy/r6c-v2-engine.service" "$PWD/deploy/r6c-v2-web.service"
+systemctl --user daemon-reload
+systemctl status stereo-v2-engine stereo-v2-web
+```
+
+smoke_v2.py 在独占的回放服务上测试取消、错误、实时预览、质量拦截，会建立测试结果。regression_v2.py 在服务空闲时顺序回放历史库及五组背景对照，生成独立任务和 run/regression-*.csv。首轮回归记录为 run/regression.csv。
+
+## 实机切换前
+
+部署单元没有 --live。管理端额外要求设置 STEREO_WEB_KEY，设备模式与原服务不得并行。软件检查不能代替物理互锁。先核对最新标定、限位、急停和独立断光能力，再以假负载验证异常退出与关断，然后分开验收关光电机、相机同步、原图存储、标准件精度。实机首测应单独制定受限行程方案，勿直接按整段示教范围运行。保留原版作为回退。

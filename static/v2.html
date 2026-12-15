@@ -1,0 +1,2578 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>NanoPi-R6C 双目线激光三维扫描控制台</title>
+<style>
+  :root {
+    --bg: #0f141c;
+    --panel: #171e29;
+    --border: #283244;
+    --text: #e6edf3;
+    --muted: #8b98ab;
+    --accent: #2f81f7;
+    --green: #2ea043;
+    --red: #da3633;
+    --amber: #d29922;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; overflow: hidden;
+  }
+  header {
+    display: flex; align-items: center; justify-content: space-between; padding: 10px 16px;
+    background: var(--panel); border-bottom: 1px solid var(--border);
+  }
+  header h1 { margin: 0; font-size: 16px; font-weight: 600; }
+  .badge { padding: 3px 9px; white-space: nowrap; border-radius: 99px; font-size: 12px; background: #212b3b; color: var(--muted); }
+  .badge.ok { background: rgba(46,160,67,0.2); color: #56d364; }
+  .badge.busy { background: rgba(47,129,247,0.2); color: #79c0ff; }
+  .badge.err { background: rgba(218,54,51,0.25); color: #ff7b72; }
+
+  .main { display: flex; flex: 1; min-height: 0; }
+  .sidebar {
+    width: 390px; min-width: 340px; overflow-y: auto; padding: 12px; border-right: 1px solid var(--border);
+    background: #131922; display: flex; flex-direction: column; gap: 10px;
+  }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+  }
+  .card h2 { margin: 0 0 8px 0; font-size: 13px; color: #9ecbff; text-transform: uppercase; letter-spacing: 0.4px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  #useBg,#zeroDy,#darkRef{margin:0;accent-color:#32ada5}
+  label:has(#useBg),label:has(#zeroDy),label:has(#darkRef){flex-direction:row;gap:6px;align-items:center;margin:4px 0}
+  .scan-item .mono{font-size:11px}
+  .scan-item strong{font-size:11px}
+  #runReplay{width:100%;padding:8px 12px}
+  #v2Info{font-size:12px;margin:7px 0 0}
+  .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+  label { display: flex; flex-direction: column; font-size: 12px; color: var(--muted); gap: 3px; }
+  input, select {
+    background: #0d1219; border: 1px solid var(--border); color: var(--text);
+    padding: 5px 7px; border-radius: 5px; font-size: 13px; width: 100%;
+  }
+  .btn-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  button {
+    border: none; border-radius: 6px; padding: 7px 11px; font-size: 13px; font-weight: 500;
+    cursor: pointer; color: #fff; background: #2b3648; transition: opacity 0.15s;
+  }
+  button:hover { opacity: 0.88; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-primary { background: var(--accent); }
+  .btn-green { background: var(--green); }
+  .btn-red { background: var(--red); font-weight: 700; }
+  .btn-sm { padding: 4px 8px; font-size: 12px; }
+  .nav-btn {
+    display: inline-flex; align-items: center; text-decoration: none; white-space: nowrap;
+    border-radius: 6px; padding: 5px 10px; font-size: 12px; font-weight: 600;
+    color: #fff; background: #1f4f9c; border: 1px solid #3574d8;
+  }
+  .nav-btn:hover { opacity: 0.9; }
+
+  .progress-wrap { background: #0d1219; border-radius: 6px; height: 8px; overflow: hidden; margin-top: 6px; }
+  .progress-bar { height: 100%; width: 0%; background: var(--accent); transition: width 0.25s; }
+  .mono { font-family: Consolas, monospace; font-size: 12px; color: var(--muted); line-height: 1.5; }
+
+  .viewer-area { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .toolbar {
+    display: flex; align-items: center; gap: 10px; padding: 8px 12px;
+    background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap; font-size: 12px;
+  }
+  .canvas-wrap { position: relative; flex: 1; min-height: 260px; background: #090d12; }
+  canvas { width: 100%; height: 100%; display: block; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+  .overlay-info {
+    position: absolute; left: 12px; bottom: 10px; background: rgba(15,20,28,0.82);
+    padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border); font-size: 12px; color: var(--muted);
+    pointer-events: none;
+  }
+  .depth-legend-hud {
+    position: absolute; top: 10px; right: 12px; background: rgba(13,18,25,0.88);
+    padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border);
+    font-size: 11px; color: var(--text); pointer-events: none; min-width: 184px;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.45);
+  }
+  .hole-verify-hud {
+    position: absolute; top: 214px; right: 12px; background: rgba(13,18,25,0.90);
+    padding: 8px 10px; border-radius: 8px; border: 1px solid #264f78;
+    font-size: 11px; color: var(--text); pointer-events: auto; min-width: 184px; max-width: 248px;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.45); display: none;
+  }
+  .measure-hud {
+    position: absolute; top: 10px; left: 12px; background: rgba(13,18,25,0.90);
+    padding: 8px 10px; border-radius: 8px; border: 1px solid #3574d8;
+    font-size: 12px; color: var(--text); pointer-events: auto; max-width: 340px;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.45); display: none;
+  }
+  .btn-active { background: #1f6feb !important; border: 1px solid #58a6ff; }
+  .preview-box {
+    height: 210px; border-top: 1px solid var(--border); background: #0b0f15; display: flex; align-items: center;
+    justify-content: space-between; padding: 8px 12px; gap: 12px;
+  }
+  .preview-box img { max-height: 190px; max-width: 72%; border: 1px solid var(--border); border-radius: 4px; object-fit: contain; }
+  #previewImg:not([src]), #previewImg[src=""] { display: none; }
+  .scan-list { max-height: 180px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+  [hidden]{display:none!important}
+  .scan-item {
+    display: flex; align-items: center; justify-content: space-between; padding: 6px 8px;
+    background: #0d1219; border: 1px solid var(--border); border-radius: 5px; font-size: 12px;
+  }
+  .scan-item.active { border-color: var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <div style="display:flex;align-items:center;gap:10px;">
+    <h1>R6C · 双目线扫 V2</h1>
+    <span id="calibBadge" class="badge">标定检查中...</span>
+    <span id="statusBadge" class="badge">就绪</span>
+    <span id="laserBadge" class="badge">激光: --</span>
+  </div>
+  <div style="display:flex;align-items:center;gap:8px;">
+    <span class="badge" id="engineMode">引擎连接中</span>
+    <a href="/calib" class="nav-btn">双目标定</a>
+    <span id="motorText" class="mono">电机：未查询</span>
+    <button class="btn-sm" id="btnPollMotor" onclick="pollMotor()">刷新电机</button>
+    <button class="btn-red" onclick="emergencyStop()">急停 / 停止任务</button>
+  </div>
+</header>
+
+<div class="main">
+  <aside class="sidebar">
+    <div class="card" style="border-color:#368b91">
+      <h2>历史图像回放</h2>
+      <label>原始扫描<select id="sourceV2"></select></label>
+      <div class="grid2" style="margin:10px 0">
+        <label><input id="useBg" type="checkbox" style="width:auto"> 中值扣背景</label>
+        <label><input id="zeroDy" type="checkbox" style="width:auto"> 垂直补偿置零</label>
+      </div>
+      <button class="btn-primary" id="runReplay" onclick="replayV2()" disabled>新建离线重建</button>
+      <div class="mono" style="margin-top:4px;">默认自动估计并补偿 epipolar_dy</div>
+    <div class="progress-wrap"><div class="progress-bar" id="progBar"></div></div>
+      <div id="scanMsg" class="mono" style="margin-top:6px;">等待指令</div>
+      <div id="integrityBanner" style="display:none;margin-top:6px;padding:6px 8px;border-radius:6px;font-size:12px;line-height:1.45;"></div>
+      <p id="v2Info" style="line-height:1.6;color:#8fced0">只读原图，结果另存。参数使用历史记录。</p>
+    </div>
+    <div id="hwCamera" class="card" hidden>
+      <h2>1. 相机与激光参数</h2>
+      <div class="grid2">
+        <label>曝光时间 (us)
+          <input id="exposure_us" type="number" value="9000" min="45" max="500000" step="100" />
+        </label>
+        <label>增益 (dB)
+          <input id="gain_db" type="number" value="5.0" min="0" max="24.0" step="0.5" />
+        </label>
+        <label>激光最小灰度
+          <input id="min_intensity" type="number" value="18" min="5" max="250" />
+        </label>
+        <label>激光对比度阈值
+          <input id="min_contrast" type="number" value="12" min="3" max="200" />
+        </label>
+        <label>最小深度 Z (m)
+          <input id="z_min_m" type="number" value="1.2" min="0.2" max="10" step="0.1" />
+        </label>
+        <label>最大深度 Z (m)
+          <input id="z_max_m" type="number" value="8.0" min="0.5" max="20" step="0.5" />
+        </label>
+        <label style="grid-column:span 2;">分辨率 / ROI 高帧率模式
+          <select id="camera_mode" onchange="onCameraModeChange()">
+            <option value="roi_1224x1024">中心 ROI 1224×1024 (6mm等效12mm视野 · 44 FPS 原生1×1)</option>
+            <option value="roi_1224x768">极速中心 ROI 1224×768 (窄幅扫掠 · 57 FPS 原生1×1)</option>
+            <option value="roi_2448x1024">全宽半高 ROI 2448×1024 (完整左右视野 · 44 FPS 双千兆)</option>
+            <option value="roi_1600x1024">长线 ROI 1600×1024 (长激光线 · 44 FPS 原生1×1)</option>
+            <option value="bin2_full" selected>全视野 2×2 Binning (1224×1024 · ~23 FPS 满视野·推荐)</option>
+            <option value="full_res">全分辨率无裁剪 (2448×2048 · 22.7 FPS 全速双千兆)</option>
+          </select>
+        </label>
+        <div id="customRoiBox" class="grid2" style="grid-column:span 2;display:none;background:#0d1219;border:1px solid var(--border);border-radius:6px;padding:6px 8px;">
+          <label>传感器 ROI 宽 (激光线高度)
+            <input id="roi_width" type="number" value="1224" min="64" max="2448" step="4" />
+          </label>
+          <label>传感器 ROI 高 (决定最大帧率)
+            <input id="roi_height" type="number" value="1024" min="64" max="2048" step="2" />
+          </label>
+          <label>X 偏移 (留空自动居中)
+            <input id="roi_offset_x" type="number" placeholder="居中" min="0" max="2400" step="4" />
+          </label>
+          <label>Y 偏移 (留空自动居中)
+            <input id="roi_offset_y" type="number" placeholder="居中" min="0" max="2000" step="2" />
+          </label>
+        </div>
+      </div>
+      <div class="btn-row">
+        <button class="btn-sm" onclick="setExp(800)">800us 激光</button>
+        <button class="btn-sm" onclick="setExp(2000)">2ms</button>
+        <button class="btn-sm" onclick="setExp(8000)">8ms</button>
+        <button class="btn-sm" onclick="setExp(9000)">9ms(推荐)</button>
+        <button class="btn-sm" onclick="setExp(25000)">25ms</button>
+        <button class="btn-sm" onclick="setExp(60000)">60ms</button>
+        <button class="btn-primary btn-sm" id="btnPreview" onclick="capturePreview()">单帧预览激光线</button>
+      </div>
+      <div style="background:#0d1219;border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-top:8px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+          <strong style="font-size:12px;color:#e6edf3;">线激光 TTL 调试（Pin 11 / GPIO4_A1）</strong>
+          <span id="laserDebugBadge" class="badge">检测中...</span>
+        </div>
+        <div class="btn-row" style="margin-top:4px;">
+          <button class="btn-green btn-sm" id="btnLaserOn" onclick="setLaser(true)">开启激光 (3.3V 亮)</button>
+          <button class="btn-sm" id="btnLaserOff" onclick="setLaser(false)">关闭激光 (0V 灭)</button>
+        </div>
+        <div id="laserHint" class="mono" style="font-size:11px;margin-top:4px;">
+          Pin 11→TTL、Pin 9→GND；扫描前自动置 3.3V 点亮，结束/急停自动置 0V 熄灭。
+        </div>
+      </div>
+    </div>
+
+    <div id="hwMotor" class="card" hidden>
+      <h2>2. 达妙电机摆扫参数与安全限位</h2>
+      <div style="background:#0d1219;border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-bottom:8px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+          <strong style="font-size:12px;color:#e6edf3;">物理安全限位（开机自动加载防撞）</strong>
+          <span id="limitBadge" class="badge">未设限位</span>
+        </div>
+        <div id="limitInfo" class="mono">左限位: 未设 ｜ 右限位: 未设</div>
+        <div class="btn-row" style="margin-top:6px;">
+          <button class="btn-primary btn-sm" id="btnMarkLeft" onclick="markLimit('left')">记录当前为左限位</button>
+          <button class="btn-primary btn-sm" id="btnMarkRight" onclick="markLimit('right')">记录当前为右限位</button>
+          <button class="btn-sm" id="btnClearLimit" onclick="clearLimits()">清除限位</button>
+        </div>
+        <div class="mono" style="font-size:11px;margin-top:4px;">
+          先让电机处于“失能”，手动把激光头摆到安全左/右极限处点击记录；所有扫描会自动截断在限位内。
+        </div>
+      </div>
+      <div class="grid2">
+        <label>左摆角 (°)
+          <input id="left_deg" type="number" value="-15" step="1" />
+        </label>
+        <label>右摆角 (°)
+          <input id="right_deg" type="number" value="15" step="1" />
+        </label>
+        <label>摆动速度 (rad/s)
+          <input id="speed_rad_s" type="number" value="0.038" min="0.005" max="3.0" step="0.005" />
+        </label>
+        <label>触发步长 (°)
+          <input id="step_deg" type="number" value="0.10" min="0.02" max="10" step="0.01" />
+        </label>
+        <label>扫描方式
+          <input id="scan_mode_label" type="text" value="单程（左 → 右）" readonly style="color:#79c0ff;" />
+        </label>
+        <label>参考中心
+          <select id="center_mode" onchange="onCenterModeChange()">
+            <option value="limits" selected>按已记录安全限位扫（推荐防撞）</option>
+            <option value="current">相对当前位置（受限位保护）</option>
+            <option value="zero">绝对零位 0°（受限位保护）</option>
+          </select>
+        </label>
+        <label style="grid-column:span 2;">电机平滑控制模式
+          <select id="control_mode">
+            <option value="MIT_SERVO" selected>MIT_SERVO C++ 1000Hz 高刚度（Kp=400, Kd=1.2, Ki=3 单程）</option>
+          </select>
+        </label>
+      </div>
+      <div class="btn-row">
+        <button class="btn-sm" onclick="setDensity('roi_1224x1024', 0.06, 0.08)">高速标准(43FPS·0.08°)</button>
+        <button class="btn-sm" onclick="setDensity('roi_1224x1024', 0.038, 0.05)">超密激光(43FPS·0.05°)</button>
+        <button class="btn-sm" onclick="setDensity('roi_1224x768', 0.075, 0.08)">极速54FPS(0.08°)</button>
+        <button class="btn-sm" onclick="setDensity('roi_2448x1024', 0.06, 0.08)">全宽43FPS(0.08°)</button>
+        <button class="btn-sm" onclick="setDensity('bin2_full', 0.038, 0.10)">满视野推荐(bin2·0.10°)</button>
+        <button class="btn-sm" onclick="setDensity('full_res', 0.038, 0.10)">全幅5MP(22FPS·0.10°)</button>
+      </div>
+      <label><input id="darkRef" type="checkbox" checked style="width:auto"> 扫描前采集关光背景（推荐降噪）</label>
+      <div class="btn-row">
+        <button class="btn-green" style="flex:1;" id="btnScan" onclick="startScan()">开始单程扫描 (左 → 右) 并重建点云</button>
+      </div>
+  
+    </div>
+
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+        <h2 style="margin:0;">V2 重建结果 (<span id="scanTotalCount">0</span>)</h2>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <label style="flex-direction:row;align-items:center;gap:3px;margin:0;cursor:pointer;font-size:12px;">
+            <input id="chkSelectAllScans" type="checkbox" style="width:auto;" onchange="toggleSelectAllScans(this.checked)" />全选
+          </label>
+          <button class="btn-red btn-sm" id="btnBatchDeleteScans" disabled onclick="batchDeleteScans()">批量删除 (<span id="selScanCount">0</span>)</button>
+          <button class="btn-sm" onclick="loadScans()">刷新</button>
+        </div>
+      </div>
+      <div id="scanList" class="scan-list"></div>
+      <div style="margin-top:8px;padding-top:8px;border-top:1px solid #242f40;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+          <label style="flex-direction:row;align-items:center;gap:4px;margin:0;font-size:12px;">
+            融合体素 (mm)
+            <input id="fuse_voxel_mm" type="number" value="2.0" min="0" max="20" step="0.5" style="width:62px;padding:3px 6px;font-size:12px;" title="重叠区体素均值融合粒度，0=保留全部原始点" />
+          </label>
+          <label style="flex-direction:row;align-items:center;gap:4px;margin:0;font-size:12px;cursor:pointer;">
+            <input id="fuse_pre_ror" type="checkbox" checked style="width:auto;" />去噪后拼接
+          </label>
+          <button class="btn-primary btn-sm" id="btnFuseScans" disabled onclick="fuseSelectedScans()" title="勾选 2 组及以上扫描记录即可自动 FPFH+ICP 配准融合">多视角融合 (<span id="fuseSelCount">0</span>)</button>
+        </div>
+        <div id="fuseMsg" class="mono" style="margin-top:5px;"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>点云后处理与几何拟合</h2>
+      <div class="grid2">
+        <label>平面拟合阈值 (mm)
+          <input id="pp_plane_thresh_mm" type="number" value="3.0" min="0.2" max="50" step="0.5" />
+        </label>
+        <label>参考标准孔径 (mm)
+          <input id="expected_hole_mm" type="number" value="28.0" min="0" max="200" step="0.5" placeholder="留空仅拟合直径" />
+        </label>
+        <label style="grid-column:span 2;flex-direction:row;align-items:center;gap:6px;color:var(--text);">
+          <input id="chkShowPlane" type="checkbox" checked style="width:auto;" onchange="drawCloud()" />
+          显示拟合平面网格
+        </label>
+      </div>
+      <div class="btn-row">
+        <button class="btn-primary btn-sm" id="btnFitPlane" onclick="fitMainPlane()">拟合基准平面</button>
+        <button class="btn-sm" onclick="clearFittedPlane()">清除平面</button>
+        <button class="btn-green btn-sm" id="btnVerifyHoles" onclick="verifyCurrentHoles()">拟合圆孔并校验精度</button>
+      </div>
+      <label style="flex-direction:row;align-items:center;gap:6px;margin-top:6px;font-size:12px;color:var(--text);">
+        <input id="chkShowAutoHoles" type="checkbox" checked style="width:auto;" onchange="drawCloud()" />
+        在 3D 画布显示自动识别圆孔圈
+      </label>
+      <div id="planeInfoBox" class="mono" style="margin-top:6px;background:#0d1219;border:1px solid var(--border);border-radius:5px;padding:6px 8px;display:none;"></div>
+      <div id="measureInfoBox" class="mono" style="margin-top:6px;background:#0d1219;border:1px solid var(--border);border-radius:5px;padding:6px 8px;display:none;"></div>
+      <div id="holeVerifyBox" class="mono" style="margin-top:6px;background:#0d1219;border:1px solid #264f78;border-radius:5px;padding:6px 8px;display:none;"></div>
+
+      <div style="border-top:1px solid var(--border);margin:8px 0;padding-top:8px;">
+        <div class="grid2">
+          <label>离群点去噪滤波
+            <select id="pp_outlier_method" onchange="onOutlierMethodChange()">
+              <option value="none">不去噪</option>
+              <option value="ror" selected>ROR 半径滤波 (去飞点)</option>
+              <option value="sor">SOR 统计滤波 (k近邻)</option>
+            </select>
+          </label>
+          <label id="pp_param_a_lbl">滤波半径 (mm)
+            <input id="pp_param_a" type="number" value="15" min="1" max="200" step="1" />
+          </label>
+          <label id="pp_param_b_lbl">最少邻域点数
+            <input id="pp_param_b" type="number" value="5" min="1" max="100" step="0.5" />
+          </label>
+          <label>保存体素抽稀 (mm)
+            <input id="pp_voxel_mm" type="number" value="0" min="0" max="50" step="0.5" />
+          </label>
+          <label>基于平面的裁剪/归正
+            <select id="pp_plane_action">
+              <option value="none" selected>不裁剪 / 不旋转</option>
+              <option value="keep_above">仅保留平面上方目标</option>
+              <option value="remove_plane">剔除主平面点</option>
+              <option value="align_z_plane">平面归正对齐 XY(Z朝前)</option>
+              <option value="align_y_up">桌面归正水平(Y朝上)</option>
+            </select>
+          </label>
+          <label>平面余量 (mm)
+            <input id="pp_plane_offset_mm" type="number" value="2.0" min="-20" max="100" step="0.5" />
+          </label>
+          <label style="grid-column:span 2;flex-direction:row;align-items:center;gap:6px;color:var(--text);">
+            <input id="pp_smooth" type="checkbox" style="width:auto;" />
+            启用保边双边平滑（轻量抑制表面激光毛刺）
+          </label>
+        </div>
+        <div class="btn-row">
+          <button class="btn-green btn-sm" id="btnRunPost" onclick="runPostprocess()">执行后处理并更新</button>
+          <button class="btn-sm" id="btnRestoreRaw" disabled onclick="restoreRawCloud()">还原原始点云</button>
+        </div>
+        <div id="postMsg" class="mono" style="margin-top:5px;"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>曲面超分与实体重建 (RIMLS / NPU) <span id="npuBadge" class="badge" style="margin-left:6px;font-size:11px;">NPU 检测中</span></h2>
+      <div class="grid2">
+        <label>超分引擎
+          <select id="sr_method">
+            <option value="rimls">RIMLS 几何曲面超分</option>
+            <option value="npu">RK3588 NPU 4× 超分 (.rknn)</option>
+          </select>
+        </label>
+        <label>超分目标间距 (mm)
+          <input id="sr_spacing_mm" type="number" value="2.5" min="0.8" max="20" step="0.5" />
+        </label>
+        <label>法向邻域半径 (mm)
+          <input id="sr_normal_rad_mm" type="number" value="18" min="5" max="80" step="2" />
+        </label>
+        <label>法向保边去噪 (轮数)
+          <input id="sr_smooth_iters" type="number" value="1" min="0" max="5" step="1" />
+        </label>
+        <label>构网体素精度 (mm)
+          <input id="mesh_voxel_mm" type="number" value="5.0" min="1.5" max="25" step="0.5" />
+        </label>
+        <label>Taubin 网格平滑 (轮)
+          <input id="mesh_taubin_iters" type="number" value="2" min="0" max="6" step="1" />
+        </label>
+        <label style="grid-column:1 / -1;justify-content:center;">
+          <span style="display:flex;align-items:center;gap:6px;margin-top:4px;">
+            <input id="mesh_auto_upsample" type="checkbox" checked style="width:auto;" />
+            构网前自动超分（按所选引擎执行）
+          </span>
+        </label>
+      </div>
+      <div class="btn-row">
+        <button class="btn-primary btn-sm" id="btnRunUpsample" onclick="runUpsample()">执行点云曲面超分</button>
+        <button class="btn-green btn-sm" id="btnRunMesh" onclick="runReconstructMesh()">重建三维实体网格</button>
+      </div>
+      <div id="surfaceMsg" class="mono" style="margin-top:5px;"></div>
+    </div>
+  </aside>
+
+  <section class="viewer-area">
+    <div class="toolbar">
+      <strong id="cloudTitle">未加载点云</strong>
+      <span id="cloudStats" class="mono"></span>
+      <span style="flex:1;"></span>
+      <label style="flex-direction:row;align-items:center;gap:4px;">显示
+        <select id="renderMode" onchange="onRenderModeChange()" style="width:auto;padding:3px 6px;font-size:12px;">
+          <option value="points" selected>点云</option>
+          <option value="mesh">实体网格 (光照)</option>
+          <option value="mesh_wire">实体 + 线框</option>
+        </select>
+      </label>
+      <label style="flex-direction:row;align-items:center;gap:4px;">着色
+        <select id="colorMode" onchange="applyCloudColorMode()" style="width:auto;padding:3px 6px;font-size:12px;">
+          <option value="depth" selected>深度 Z</option>
+          <option value="plane">平面偏差 Δh</option>
+        </select>
+      </label>
+      <label style="flex-direction:row;align-items:center;gap:4px;">交互
+        <select id="pickMode" onchange="onPickModeChange()" style="width:auto;padding:3px 6px;font-size:12px;">
+          <option value="orbit" selected>旋转视角</option>
+          <option value="dist">两点测距</option>
+          <option value="circle">三点拟合圆</option>
+          <option value="local_plane">选点拟合局部平面</option>
+        </select>
+      </label>
+      <button class="btn-sm" id="btnMeasureDist" onclick="toggleDistMeasure()" title="快捷开启/关闭两点测距模式">两点测距</button>
+      <button class="btn-sm" onclick="clearGeometryOverlay()">清除标注</button>
+      <label style="flex-direction:row;align-items:center;gap:4px;">点大小
+        <input id="ptSize" type="range" min="1" max="8" value="2.5" step="0.5" style="width:72px;" oninput="drawCloud()" />
+      </label>
+      <label style="flex-direction:row;align-items:center;gap:4px;">Web降采样(mm)
+        <input id="webVoxelMm" type="number" value="2" min="0" max="50" step="1" style="width:52px;" />
+      </label>
+      <button class="btn-sm" onclick="reloadCurrentCloud()">应用</button>
+      <button class="btn-sm" onclick="setView(0, 0)">正视</button>
+      <button class="btn-sm" onclick="setView(0, -1.35)">俯视</button>
+      <button class="btn-sm" onclick="setView(1.35, 0)">侧视</button>
+      <button class="btn-primary btn-sm" id="btnDownload" disabled onclick="downloadPly()">下载 .ply</button>
+      <button class="btn-sm" id="btnExportStl" disabled onclick="exportMesh('stl')">导出 .stl</button>
+      <button class="btn-sm" id="btnExportObj" disabled onclick="exportMesh('obj')">导出 .obj</button>
+    </div>
+
+    <div class="canvas-wrap">
+      <canvas id="glCanvas"></canvas>
+      <canvas id="overlay2d" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;"></canvas>
+      <div id="viewerMeasureHud" class="measure-hud"></div>
+      <div id="depthLegend" class="depth-legend-hud">
+        <div id="depthLegendTitle" style="font-weight:600;color:#9ecbff;margin-bottom:6px;">颜色深度提示 (Z · Turbo)</div>
+        <div style="display:flex;align-items:stretch;gap:8px;">
+          <canvas id="depthLegendCanvas" width="14" height="114" style="width:14px;height:114px;border-radius:3px;border:1px solid #30363d;flex-shrink:0;"></canvas>
+          <div style="display:flex;flex-direction:column;justify-content:space-between;font-family:Consolas,monospace;font-size:11px;line-height:1.15;flex:1;">
+            <span id="depthTickMax" style="color:#ff7b72;">远: --</span>
+            <span id="depthTick75" style="color:#ffa657;">--</span>
+            <span id="depthTickMid" style="color:#7ee787;">--</span>
+            <span id="depthTick25" style="color:#79c0ff;">--</span>
+            <span id="depthTickMin" style="color:#a5d6ff;">近: --</span>
+          </div>
+        </div>
+        <div id="depthSpanText" class="mono" style="margin-top:6px;font-size:11px;">深度跨度: --</div>
+        <div id="hoverDepthText" class="mono" style="margin-top:2px;font-size:11px;color:#79c0ff;">悬停: 移动至点云查看深度</div>
+      </div>
+      <div id="holeVerifyHud" class="hole-verify-hud"></div>
+      <div id="viewerHint" class="overlay-info">
+        左键拖拽：旋转视角 ｜ 滚轮：缩放 ｜ 右键拖拽：平移 ｜ Shift+点击：快速拾取点测距 ｜ 颜色代表深度 Z
+      </div>
+    </div>
+
+    <div class="preview-box">
+      <img id="previewImg" alt="点击“单帧预览激光线”查看左右相机同步叠加效果" />
+      <div id="previewMeta" class="mono" style="flex:1;">
+        提示：开扫前先点击左侧 <strong>“单帧预览激光线”</strong>，确认激光线清晰、无大面积过曝，且绿点准确落在激光线上。
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let currentScanId = null;
+
+// --- Minimal Self-Contained WebGL1 Point Cloud + Geometry Overlay Renderer ---
+const canvas = $("glCanvas");
+const ov2d = $("overlay2d");
+const ctx2d = ov2d ? ov2d.getContext("2d") : null;
+const gl = canvas.getContext("webgl", { antialias: true });
+let posBuf = null, colBuf = null, ovPosBuf = null, ovColBuf = null, pointCount = 0;
+let meshPosBuf = null, meshNormBuf = null, meshColBuf = null, meshIdxBuf = null, meshEdgeBuf = null;
+let extUint = null, meshVertCount = 0, meshTriCount = 0, meshEdgeCount = 0, meshScanId = null, hasMesh = false;
+let meshXyz = null, meshNorm = null, meshRgb = null, meshDepthRgb = null, meshFaces = null, meshUnrolledVerts = 0;
+let gpuCapPoints = 0;
+let liveXyz = null, liveRgb = null, depthRgb = null;
+let liveScanId = null, liveGen = -1, liveCursor = 0, liveFetchInFlight = false;
+let camCenter = [0, 0, 2.5], camDist = 2.0, yaw = 0.0, pitch = -0.15, panVec = [0, 0, 0];
+let aPosLoc = -1, aColLoc = -1, aNormLoc = -1;
+let uMvpLoc = null, uPtSizeLoc = null, uAlphaLoc = null, uUseLightingLoc = null, uCamDirLoc = null;
+let lastMvp = null, lastCssW = 1, lastCssH = 1;
+let fittedPlane = null, fittedPlaneScanId = null, planeDevSpanMm = 0;
+let fittedCircle = null;
+let autoHoleResult = null, autoHoleScanId = null;
+let currentScanDyMeta = null;
+let lastHoverClientX = null, lastHoverClientY = null;
+let pickedPoints = [];
+let lastPickAction = "orbit";
+let hoverPickPt = null;
+let lastHoverProbeMs = 0;
+let depthStats = { valid: false, zMin: 0, zMax: 0, zLo: 0, zHi: 0 };
+
+function initWebGL() {
+  if (!gl) {
+    $("cloudStats").textContent = "浏览器不支持 WebGL，可直接点击右侧下载完整 .ply 查看";
+    return;
+  }
+  extUint = gl.getExtension("OES_element_index_uint");
+  const vsSrc = `
+    attribute vec3 aPos;
+    attribute vec3 aCol;
+    attribute vec3 aNormal;
+    uniform mat4 uMvp;
+    uniform float uPtSize;
+    varying vec3 vCol;
+    varying vec3 vNormal;
+    void main() {
+      gl_Position = uMvp * vec4(aPos, 1.0);
+      gl_PointSize = uPtSize;
+      vCol = aCol;
+      vNormal = aNormal;
+    }`;
+  const fsSrc = `
+    precision mediump float;
+    uniform float uAlpha;
+    uniform float uUseLighting;
+    uniform vec3 uCamDir;
+    varying vec3 vCol;
+    varying vec3 vNormal;
+    void main() {
+      if (uUseLighting < 0.5) {
+        gl_FragColor = vec4(vCol, uAlpha);
+        return;
+      }
+      vec3 N = normalize(vNormal);
+      float ndv = abs(dot(N, uCamDir));
+      vec3 L2 = normalize(vec3(0.35, 0.75, -0.55));
+      float ndl = abs(dot(N, L2));
+      float rim = pow(clamp(1.0 - ndv, 0.0, 1.0), 2.5) * 0.10;
+      vec3 H = normalize(uCamDir + L2);
+      float spec = pow(abs(dot(N, H)), 24.0) * 0.16;
+      float shade = 0.26 + 0.52 * ndv + 0.28 * ndl;
+      vec3 lit = vCol * shade + vec3(spec + rim);
+      gl_FragColor = vec4(clamp(lit, 0.0, 1.0), uAlpha);
+    }`;
+  const compile = (type, src) => {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src); gl.compileShader(s); return s;
+  };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+  gl.linkProgram(prog);
+  gl.useProgram(prog);
+
+  posBuf = gl.createBuffer();
+  colBuf = gl.createBuffer();
+  ovPosBuf = gl.createBuffer();
+  ovColBuf = gl.createBuffer();
+  meshPosBuf = gl.createBuffer();
+  meshNormBuf = gl.createBuffer();
+  meshColBuf = gl.createBuffer();
+  meshIdxBuf = gl.createBuffer();
+  meshEdgeBuf = gl.createBuffer();
+
+  aPosLoc = gl.getAttribLocation(prog, "aPos");
+  aColLoc = gl.getAttribLocation(prog, "aCol");
+  aNormLoc = gl.getAttribLocation(prog, "aNormal");
+  gl.enableVertexAttribArray(aPosLoc);
+  gl.enableVertexAttribArray(aColLoc);
+
+  uMvpLoc = gl.getUniformLocation(prog, "uMvp");
+  uPtSizeLoc = gl.getUniformLocation(prog, "uPtSize");
+  uAlphaLoc = gl.getUniformLocation(prog, "uAlpha");
+  uUseLightingLoc = gl.getUniformLocation(prog, "uUseLighting");
+  uCamDirLoc = gl.getUniformLocation(prog, "uCamDir");
+  gl.enable(gl.DEPTH_TEST);
+  gl.clearColor(0.035, 0.05, 0.07, 1.0);
+}
+
+function mulMat4(a, b) {
+  const o = new Float32Array(16);
+  for (let c = 0; c < 4; c++) {
+    for (let r = 0; r < 4; r++) {
+      o[c*4+r] = a[0*4+r]*b[c*4+0] + a[1*4+r]*b[c*4+1] + a[2*4+r]*b[c*4+2] + a[3*4+r]*b[c*4+3];
+    }
+  }
+  return o;
+}
+
+function perspective(fovy, aspect, near, far) {
+  const f = 1.0 / Math.tan(fovy / 2), nf = 1 / (near - far);
+  return new Float32Array([f/aspect,0,0,0, 0,f,0,0, 0,0,(far+near)*nf,-1, 0,0,(2*far*near)*nf,0]);
+}
+
+function lookAt(eye, center, up) {
+  let zx = eye[0]-center[0], zy = eye[1]-center[1], zz = eye[2]-center[2];
+  let len = Math.hypot(zx, zy, zz) || 1; zx/=len; zy/=len; zz/=len;
+  let xx = up[1]*zz - up[2]*zy, xy = up[2]*zx - up[0]*zz, xz = up[0]*zy - up[1]*zx;
+  len = Math.hypot(xx, xy, xz) || 1; xx/=len; xy/=len; xz/=len;
+  const yx = zy*xz - zz*xy, yy = zz*xx - zx*xz, yz = zx*xy - zy*xx;
+  return new Float32Array([
+    xx, yx, zx, 0,
+    xy, yy, zy, 0,
+    xz, yz, zz, 0,
+    -(xx*eye[0]+xy*eye[1]+xz*eye[2]), -(yx*eye[0]+yy*eye[1]+yz*eye[2]), -(zx*eye[0]+zy*eye[1]+zz*eye[2]), 1
+  ]);
+}
+
+function getViewAxes(y, p) {
+  const cy = Math.cos(y), sy = Math.sin(y), cp = Math.cos(p), sp = Math.sin(p);
+  const zx = -cp * sy, zy = -sp, zz = -cp * cy;
+  let xx = -zz, xy = 0, xz = zx; // up(0,1,0) x z
+  const xlen = Math.hypot(xx, xy, xz) || 1; xx /= xlen; xy /= xlen; xz /= xlen;
+  const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+  return { eyeOff: [zx * camDist, zy * camDist, zz * camDist], right: [xx, xy, xz], up: [yx, yy, yz] };
+}
+
+function bindCloudBuffers(pBuf, cBuf) {
+  if (aNormLoc >= 0) {
+    gl.disableVertexAttribArray(aNormLoc);
+    gl.vertexAttrib3f(aNormLoc, 0.0, 0.0, -1.0);
+  }
+  gl.enableVertexAttribArray(aColLoc);
+  gl.bindBuffer(gl.ARRAY_BUFFER, pBuf);
+  gl.vertexAttribPointer(aPosLoc, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, cBuf);
+  gl.vertexAttribPointer(aColLoc, 3, gl.UNSIGNED_BYTE, true, 0, 0);
+}
+
+function drawOverlayArray(verts, colors, mode, alpha) {
+  if (!gl || !verts.length) return;
+  if (uUseLightingLoc) gl.uniform1f(uUseLightingLoc, 0.0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, ovPosBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.DYNAMIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER, ovColBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(colors), gl.DYNAMIC_DRAW);
+  bindCloudBuffers(ovPosBuf, ovColBuf);
+  gl.uniform1f(uAlphaLoc, alpha);
+  gl.drawArrays(mode, 0, verts.length / 3);
+}
+
+function projectToScreen(pt, mvp, cssW, cssH) {
+  const x = pt[0], y = pt[1], z = pt[2];
+  const w = mvp[3]*x + mvp[7]*y + mvp[11]*z + mvp[15];
+  if (w <= 0.05) return null;
+  const nx = (mvp[0]*x + mvp[4]*y + mvp[8]*z + mvp[12]) / w;
+  const ny = (mvp[1]*x + mvp[5]*y + mvp[9]*z + mvp[13]) / w;
+  const nz = (mvp[2]*x + mvp[6]*y + mvp[10]*z + mvp[14]) / w;
+  if (nz < -1.0 || nz > 1.0) return null;
+  return [(nx * 0.5 + 0.5) * cssW, (0.5 - ny * 0.5) * cssH, nz];
+}
+
+function drawOverlay2D(mvp, cssW, cssH, dpr) {
+  if (!ov2d || !ctx2d) return;
+  const pw = Math.max(1, Math.floor(cssW * dpr)), ph = Math.max(1, Math.floor(cssH * dpr));
+  if (ov2d.width !== pw || ov2d.height !== ph) { ov2d.width = pw; ov2d.height = ph; }
+  ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx2d.clearRect(0, 0, cssW, cssH);
+  if (!mvp) return;
+
+  const drawLabel = (sx, sy, text, bg = "rgba(13,18,25,0.88)", fg = "#e6edf3") => {
+    ctx2d.font = "12px Consolas, monospace";
+    const tw = ctx2d.measureText(text).width + 10;
+    ctx2d.fillStyle = bg;
+    ctx2d.fillRect(sx - tw / 2, sy - 10, tw, 18);
+    ctx2d.strokeStyle = "#38bdf8";
+    ctx2d.lineWidth = 1;
+    ctx2d.strokeRect(sx - tw / 2, sy - 10, tw, 18);
+    ctx2d.fillStyle = fg;
+    ctx2d.textAlign = "center";
+    ctx2d.textBaseline = "middle";
+    ctx2d.fillText(text, sx, sy - 1);
+  };
+
+  for (let i = 0; i < pickedPoints.length; i++) {
+    const p = projectToScreen(pickedPoints[i], mvp, cssW, cssH);
+    if (!p) continue;
+    ctx2d.beginPath();
+    ctx2d.arc(p[0], p[1], 5, 0, Math.PI * 2);
+    ctx2d.fillStyle = "#f59e0b";
+    ctx2d.fill();
+    ctx2d.strokeStyle = "#fff";
+    ctx2d.lineWidth = 1.5;
+    ctx2d.stroke();
+    let tag = `P${i + 1}`;
+    if (fittedPlane && fittedPlaneScanId === currentScanId) {
+      const hMm = (fittedPlane.normal[0]*pickedPoints[i][0] + fittedPlane.normal[1]*pickedPoints[i][1] + fittedPlane.normal[2]*pickedPoints[i][2] + fittedPlane.d) * 1000.0;
+      tag += ` (h=${hMm >= 0 ? "+" : ""}${hMm.toFixed(1)}mm)`;
+    }
+    drawLabel(p[0], p[1] - 16, tag);
+  }
+
+  if (pickedPoints.length === 2 && (lastPickAction === "dist" || $("pickMode").value === "dist")) {
+    const a = pickedPoints[0], b = pickedPoints[1];
+    const pa = projectToScreen(a, mvp, cssW, cssH), pb = projectToScreen(b, mvp, cssW, cssH);
+    if (pa && pb) {
+      ctx2d.beginPath();
+      ctx2d.moveTo(pa[0], pa[1]);
+      ctx2d.lineTo(pb[0], pb[1]);
+      ctx2d.strokeStyle = "#facc15";
+      ctx2d.lineWidth = 2.2;
+      ctx2d.stroke();
+      const dMm = Math.hypot(b[0]-a[0], b[1]-a[1], b[2]-a[2]) * 1000.0;
+      drawLabel((pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5, `${dMm.toFixed(2)} mm`, "rgba(30,27,12,0.92)", "#fde047");
+    }
+  } else if (pickedPoints.length === 1 && hoverPickPt && (lastPickAction === "dist" || $("pickMode").value === "dist")) {
+    const a = pickedPoints[0], b = hoverPickPt;
+    const pa = projectToScreen(a, mvp, cssW, cssH), pb = projectToScreen(b, mvp, cssW, cssH);
+    if (pa && pb) {
+      ctx2d.save();
+      ctx2d.setLineDash([5, 4]);
+      ctx2d.beginPath();
+      ctx2d.moveTo(pa[0], pa[1]);
+      ctx2d.lineTo(pb[0], pb[1]);
+      ctx2d.strokeStyle = "rgba(250, 204, 21, 0.85)";
+      ctx2d.lineWidth = 1.6;
+      ctx2d.stroke();
+      ctx2d.restore();
+      const dMm = Math.hypot(b[0]-a[0], b[1]-a[1], b[2]-a[2]) * 1000.0;
+      drawLabel((pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5, `~${dMm.toFixed(2)} mm`, "rgba(18,26,38,0.88)", "#fde047");
+    }
+  }
+
+  if (hoverPickPt && ($("pickMode").value !== "orbit" || lastHoverShift)) {
+    const ph = projectToScreen(hoverPickPt, mvp, cssW, cssH);
+    if (ph) {
+      ctx2d.beginPath();
+      ctx2d.arc(ph[0], ph[1], 7, 0, Math.PI * 2);
+      ctx2d.strokeStyle = "#38bdf8";
+      ctx2d.lineWidth = 1.5;
+      ctx2d.stroke();
+      drawLabel(ph[0], ph[1] + 18, `Z=${hoverPickPt[2].toFixed(3)}m`, "rgba(13,18,25,0.84)", "#79c0ff");
+    }
+  }
+
+  if (fittedCircle) {
+    const pc = projectToScreen(fittedCircle.center, mvp, cssW, cssH);
+    if (pc) {
+      drawLabel(pc[0], pc[1], `Ø ${fittedCircle.diameter_mm.toFixed(2)} mm`, "rgba(10,36,22,0.92)", "#4ade80");
+    }
+  }
+
+  if (autoHoleResult && autoHoleResult.found && autoHoleScanId === currentScanId && Array.isArray(autoHoleResult.holes) && autoHoleResult.holes.length > 0 && (!$("chkShowAutoHoles") || $("chkShowAutoHoles").checked)) {
+    // Draw summary tag near median hole and show hovered hole diameter when cursor is near a hole
+    const holes = autoHoleResult.holes;
+    const midHole = holes[Math.floor(holes.length / 2)];
+    const pm = projectToScreen(midHole.center, mvp, cssW, cssH);
+    if (pm) {
+      const col = autoHoleResult.pass === false ? "#fde047" : "#67e8f9";
+      const bg = autoHoleResult.pass === false ? "rgba(38,26,8,0.90)" : "rgba(8,30,42,0.90)";
+      const errTxt = (typeof autoHoleResult.error_mm === "number") ? ` (${autoHoleResult.error_mm >= 0 ? "+" : ""}${autoHoleResult.error_mm.toFixed(2)}mm)` : "";
+      drawLabel(pm[0], pm[1] - 22, `校验 ${autoHoleResult.hole_count}孔 · 联合 Ø${autoHoleResult.stacked_diameter_mm.toFixed(2)}mm${errTxt}`, bg, col);
+    }
+    if (lastHoverClientX !== null && lastHoverClientY !== null) {
+      const rect = canvas.getBoundingClientRect();
+      const hx = lastHoverClientX - rect.left, hy = lastHoverClientY - rect.top;
+      let bestH = null, bestD2 = 18 * 18;
+      for (const h of holes) {
+        const ph = projectToScreen(h.center, mvp, cssW, cssH);
+        if (!ph) continue;
+        const d2 = (ph[0] - hx) ** 2 + (ph[1] - hy) ** 2;
+        if (d2 < bestD2) { bestD2 = d2; bestH = { h, ph }; }
+      }
+      if (bestH) {
+        drawLabel(bestH.ph[0], bestH.ph[1] - 18, `孔 Ø${bestH.h.diameter_mm.toFixed(2)} mm (RMS ${bestH.h.rmse_mm}mm)`, "rgba(8,34,44,0.95)", "#22d3ee");
+      }
+    }
+  }
+}
+
+function drawCloud() {
+  if (!gl) return;
+  const rect = canvas.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.max(1, Math.floor(rect.width * dpr)), h = Math.max(1, Math.floor(rect.height * dpr));
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  lastCssW = rect.width || 1;
+  lastCssH = rect.height || 1;
+  gl.viewport(0, 0, w, h);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  const rMode = $("renderMode") ? $("renderMode").value : "points";
+  const showMeshNow = (rMode === "mesh" || rMode === "mesh_wire") && meshTriCount > 0 && meshScanId === currentScanId;
+  if (pointCount === 0 && !showMeshNow) {
+    lastMvp = null;
+    drawOverlay2D(null, lastCssW, lastCssH, dpr);
+    return;
+  }
+
+  // Rig cameras are mounted 180 deg rolled after cw90/ccw90 rectification (+Y is physical up)
+  const { eyeOff } = getViewAxes(yaw, pitch);
+  const tgt = [camCenter[0] + panVec[0], camCenter[1] + panVec[1], camCenter[2] + panVec[2]];
+  const eye = [tgt[0] + eyeOff[0], tgt[1] + eyeOff[1], tgt[2] + eyeOff[2]];
+  const elen = Math.hypot(eyeOff[0], eyeOff[1], eyeOff[2]) || 1;
+  const proj = perspective(0.85, w / h, 0.02, 50.0);
+  const view = lookAt(eye, tgt, [0, 1, 0]);
+  const mvp = mulMat4(proj, view);
+  lastMvp = mvp;
+  gl.uniformMatrix4fv(uMvpLoc, false, mvp);
+  gl.uniform1f(uPtSizeLoc, parseFloat($("ptSize").value) * dpr);
+  gl.uniform1f(uAlphaLoc, 1.0);
+  if (uCamDirLoc) gl.uniform3f(uCamDirLoc, eyeOff[0] / elen, eyeOff[1] / elen, eyeOff[2] / elen);
+
+  if (showMeshNow) {
+    if (uUseLightingLoc) gl.uniform1f(uUseLightingLoc, 1.0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, meshPosBuf);
+    gl.vertexAttribPointer(aPosLoc, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, meshColBuf);
+    gl.enableVertexAttribArray(aColLoc);
+    gl.vertexAttribPointer(aColLoc, 3, gl.UNSIGNED_BYTE, true, 0, 0);
+    if (aNormLoc >= 0) {
+      gl.enableVertexAttribArray(aNormLoc);
+      gl.bindBuffer(gl.ARRAY_BUFFER, meshNormBuf);
+      gl.vertexAttribPointer(aNormLoc, 3, gl.FLOAT, false, 0, 0);
+    }
+    if (rMode === "mesh_wire") {
+      gl.enable(gl.POLYGON_OFFSET_FILL);
+      gl.polygonOffset(1.0, 1.0);
+    }
+    if (extUint && meshUnrolledVerts === 0) {
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, meshIdxBuf);
+      gl.drawElements(gl.TRIANGLES, meshTriCount * 3, gl.UNSIGNED_INT, 0);
+    } else {
+      gl.drawArrays(gl.TRIANGLES, 0, meshUnrolledVerts || meshTriCount * 3);
+    }
+    if (rMode === "mesh_wire") {
+      gl.disable(gl.POLYGON_OFFSET_FILL);
+      if (extUint && meshEdgeCount > 0 && meshUnrolledVerts === 0) {
+        if (uUseLightingLoc) gl.uniform1f(uUseLightingLoc, 0.0);
+        if (aNormLoc >= 0) { gl.disableVertexAttribArray(aNormLoc); gl.vertexAttrib3f(aNormLoc, 0.0, 0.0, -1.0); }
+        gl.disableVertexAttribArray(aColLoc);
+        gl.vertexAttrib3f(aColLoc, 0.06, 0.12, 0.18);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, meshEdgeBuf);
+        gl.drawElements(gl.LINES, meshEdgeCount * 2, gl.UNSIGNED_INT, 0);
+        gl.enableVertexAttribArray(aColLoc);
+      }
+    }
+  } else {
+    if (uUseLightingLoc) gl.uniform1f(uUseLightingLoc, 0.0);
+    bindCloudBuffers(posBuf, colBuf);
+    gl.drawArrays(gl.POINTS, 0, pointCount);
+  }
+
+  if (fittedPlane && fittedPlaneScanId === currentScanId && $("chkShowPlane").checked && fittedPlane.quad_corners) {
+    const q = fittedPlane.quad_corners;
+    const triV = [...q[0], ...q[1], ...q[2], ...q[0], ...q[2], ...q[3]];
+    const triC = [56,189,248, 56,189,248, 56,189,248, 56,189,248, 56,189,248, 56,189,248];
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    drawOverlayArray(triV, triC, gl.TRIANGLES, 0.22);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+
+    const lineV = [], lineC = [];
+    const pushSeg = (a, b, r, g, bl) => {
+      lineV.push(a[0], a[1], a[2], b[0], b[1], b[2]);
+      lineC.push(r, g, bl, r, g, bl);
+    };
+    const lerp3 = (a, b, t) => [a[0]+(b[0]-a[0])*t, a[1]+(b[1]-a[1])*t, a[2]+(b[2]-a[2])*t];
+    for (let i = 0; i <= 4; i++) {
+      const t = i / 4;
+      pushSeg(lerp3(q[0], q[1], t), lerp3(q[3], q[2], t), 56, 189, 248);
+      pushSeg(lerp3(q[0], q[3], t), lerp3(q[1], q[2], t), 56, 189, 248);
+    }
+    const c = fittedPlane.centroid, n = fittedPlane.normal;
+    const span = Math.max(0.08, 0.18 * Math.hypot(q[1][0]-q[0][0], q[1][1]-q[0][1], q[1][2]-q[0][2]));
+    pushSeg(c, [c[0]+n[0]*span, c[1]+n[1]*span, c[2]+n[2]*span], 250, 204, 21);
+    drawOverlayArray(lineV, lineC, gl.LINES, 1.0);
+  }
+
+  if (fittedCircle && fittedCircle.ring_points && fittedCircle.ring_points.length >= 3) {
+    const rv = [], rc = [];
+    for (const p of fittedCircle.ring_points) {
+      rv.push(p[0], p[1], p[2]);
+      rc.push(74, 222, 128);
+    }
+    drawOverlayArray(rv, rc, gl.LINE_LOOP, 1.0);
+  }
+
+  if (autoHoleResult && autoHoleResult.found && autoHoleScanId === currentScanId && Array.isArray(autoHoleResult.holes) && (!$("chkShowAutoHoles") || $("chkShowAutoHoles").checked)) {
+    const segs = 24;
+    const hv = [], hc = [];
+    const okCol = autoHoleResult.pass === false ? [250, 204, 21] : [34, 211, 238];
+    for (const h of autoHoleResult.holes) {
+      const n = h.normal || [0, 0, -1];
+      let ref = Math.abs(n[0]) > 0.9 ? [0, 1, 0] : [1, 0, 0];
+      const dot = ref[0]*n[0] + ref[1]*n[1] + ref[2]*n[2];
+      let ux = ref[0] - dot*n[0], uy = ref[1] - dot*n[1], uz = ref[2] - dot*n[2];
+      const ul = Math.hypot(ux, uy, uz) || 1;
+      ux /= ul; uy /= ul; uz /= ul;
+      const vx = n[1]*uz - n[2]*uy, vy = n[2]*ux - n[0]*uz, vz = n[0]*uy - n[1]*ux;
+      const rad = (h.radius_mm || 14.0) / 1000.0;
+      const c = h.center;
+      for (let k = 0; k < segs; k++) {
+        const a0 = (k / segs) * Math.PI * 2;
+        const a1 = ((k + 1) / segs) * Math.PI * 2;
+        hv.push(
+          c[0] + rad * (Math.cos(a0)*ux + Math.sin(a0)*vx),
+          c[1] + rad * (Math.cos(a0)*uy + Math.sin(a0)*vy),
+          c[2] + rad * (Math.cos(a0)*uz + Math.sin(a0)*vz),
+          c[0] + rad * (Math.cos(a1)*ux + Math.sin(a1)*vx),
+          c[1] + rad * (Math.cos(a1)*uy + Math.sin(a1)*vy),
+          c[2] + rad * (Math.cos(a1)*uz + Math.sin(a1)*vz)
+        );
+        hc.push(okCol[0], okCol[1], okCol[2], okCol[0], okCol[1], okCol[2]);
+      }
+    }
+    if (hv.length) drawOverlayArray(hv, hc, gl.LINES, 1.0);
+  }
+
+  drawOverlay2D(mvp, lastCssW, lastCssH, dpr);
+}
+
+function pick3DPoint(clientX, clientY) {
+  const rMode = $("renderMode") ? $("renderMode").value : "points";
+  const useMesh = (rMode === "mesh" || rMode === "mesh_wire") && meshVertCount > 0 && meshXyz && meshScanId === currentScanId;
+  const arr = useMesh ? meshXyz : liveXyz;
+  const cnt = useMesh ? meshVertCount : pointCount;
+  if (!lastMvp || !arr || cnt === 0) return null;
+  const rect = canvas.getBoundingClientRect();
+  const mx = clientX - rect.left, my = clientY - rect.top;
+  let innerIdx = -1, innerZ = 1e9;
+  let outerIdx = -1, outerZ = 1e9;
+  const r2Inner = 6 * 6;
+  const r2Outer = 16 * 16;
+  const m = lastMvp;
+  for (let i = 0; i < cnt; i++) {
+    const x = arr[i*3], y = arr[i*3+1], z = arr[i*3+2];
+    const w = m[3]*x + m[7]*y + m[11]*z + m[15];
+    if (w <= 0.05) continue;
+    const nx = (m[0]*x + m[4]*y + m[8]*z + m[12]) / w;
+    const ny = (m[1]*x + m[5]*y + m[9]*z + m[13]) / w;
+    const nz = (m[2]*x + m[6]*y + m[10]*z + m[14]) / w;
+    if (nz < -1.0 || nz > 1.0) continue;
+    const sx = (nx * 0.5 + 0.5) * lastCssW;
+    const sy = (0.5 - ny * 0.5) * lastCssH;
+    const d2 = (sx - mx) * (sx - mx) + (sy - my) * (sy - my);
+    if (d2 <= r2Inner && nz < innerZ) {
+      innerZ = nz;
+      innerIdx = i;
+    } else if (d2 <= r2Outer && nz < outerZ) {
+      outerZ = nz;
+      outerIdx = i;
+    }
+  }
+  const bestIdx = innerIdx >= 0 ? innerIdx : outerIdx;
+  if (bestIdx < 0) return null;
+  return [arr[bestIdx*3], arr[bestIdx*3+1], arr[bestIdx*3+2]];
+}
+
+let dragMode = null, downX = 0, downY = 0, lastX = 0, lastY = 0, lastHoverShift = false;
+canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+canvas.addEventListener("mousedown", (e) => {
+  dragMode = e.button === 2 ? "pan" : "rot";
+  downX = lastX = e.clientX;
+  downY = lastY = e.clientY;
+});
+window.addEventListener("mouseup", (e) => {
+  const wasRot = dragMode === "rot";
+  dragMode = null;
+  if (wasRot && Math.hypot(e.clientX - downX, e.clientY - downY) <= 4) {
+    const mode = $("pickMode").value;
+    if (mode !== "orbit" || e.shiftKey) {
+      handleCanvasPick(e.clientX, e.clientY, mode === "orbit" ? "dist" : mode);
+    }
+  }
+});
+window.addEventListener("mousemove", (e) => {
+  lastHoverShift = Boolean(e.shiftKey);
+  if (dragMode) {
+    const dx = e.clientX - lastX, dy = e.clientY - lastY;
+    lastX = e.clientX; lastY = e.clientY;
+    if (dragMode === "rot") {
+      yaw -= dx * 0.008;
+      pitch = Math.max(-1.45, Math.min(1.45, pitch - dy * 0.008));
+    } else {
+      const s = camDist * 0.0018;
+      const { right, up } = getViewAxes(yaw, pitch);
+      panVec[0] += (-right[0] * dx + up[0] * dy) * s;
+      panVec[1] += (-right[1] * dx + up[1] * dy) * s;
+      panVec[2] += (-right[2] * dx + up[2] * dy) * s;
+    }
+    drawCloud();
+    return;
+  }
+  const rect = canvas.getBoundingClientRect();
+  const inside = e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom;
+  if (!inside) return;
+  canvas.style.cursor = ($("pickMode").value === "orbit" && !e.shiftKey) ? "grab" : "crosshair";
+  lastHoverClientX = e.clientX;
+  lastHoverClientY = e.clientY;
+  const now = performance.now();
+  if (now - lastHoverProbeMs < 55) return;
+  lastHoverProbeMs = now;
+  const pt = pick3DPoint(e.clientX, e.clientY);
+  const changed = Boolean(pt) !== Boolean(hoverPickPt) || (pt && hoverPickPt && (pt[0] !== hoverPickPt[0] || pt[1] !== hoverPickPt[1] || pt[2] !== hoverPickPt[2]));
+  hoverPickPt = pt;
+  renderDepthLegend(hoverPickPt);
+  if (changed && ($("pickMode").value !== "orbit" || e.shiftKey || pickedPoints.length === 1 || (autoHoleResult && autoHoleResult.found))) {
+    drawCloud();
+  }
+});
+canvas.addEventListener("mouseleave", () => {
+  lastHoverClientX = null;
+  lastHoverClientY = null;
+  if (hoverPickPt) {
+    hoverPickPt = null;
+    renderDepthLegend(null);
+    if ($("pickMode").value !== "orbit" || pickedPoints.length === 1) drawCloud();
+  }
+});
+canvas.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  camDist = Math.max(0.15, Math.min(20.0, camDist * (e.deltaY > 0 ? 1.12 : 0.89)));
+  drawCloud();
+}, { passive: false });
+window.addEventListener("resize", drawCloud);
+
+function setView(y, p) { yaw = y; pitch = p; panVec = [0, 0, 0]; drawCloud(); }
+
+function b64ToBytes(b64) {
+  const bin = atob(b64);
+  const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return arr;
+}
+
+function ensureGpuCapacity(minPoints) {
+  if (!gl || minPoints <= gpuCapPoints) return;
+  const newCap = Math.max(300000, minPoints * 2);
+  const nextXyz = new Float32Array(newCap * 3);
+  const nextRgb = new Uint8Array(newCap * 3);
+  const nextDepth = new Uint8Array(newCap * 3);
+  if (pointCount > 0 && liveXyz && liveRgb) {
+    nextXyz.set(liveXyz.subarray(0, pointCount * 3));
+    nextRgb.set(liveRgb.subarray(0, pointCount * 3));
+    if (depthRgb) nextDepth.set(depthRgb.subarray(0, pointCount * 3));
+  }
+  liveXyz = nextXyz;
+  liveRgb = nextRgb;
+  depthRgb = nextDepth;
+  gpuCapPoints = newCap;
+  gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, liveXyz, gl.DYNAMIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER, colBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, liveRgb, gl.DYNAMIC_DRAW);
+}
+
+function turboRgbByte(t) {
+  const x = Math.max(0.0, Math.min(1.0, t));
+  // Compact polynomial approximation of Google Turbo colormap
+  const r = Math.max(0, Math.min(255, Math.round(255 * (0.1357 + x*(4.615 + x*(-42.66 + x*(132.1 + x*(-152.9 + x*59.29))))))));
+  const g = Math.max(0, Math.min(255, Math.round(255 * (0.0914 + x*(2.194 + x*(4.842 + x*(-14.18 + x*(4.277 + x*2.829))))))));
+  const b = Math.max(0, Math.min(255, Math.round(255 * (0.1066 + x*(12.64 + x*(-60.58 + x*(110.36 + x*(-89.90 + x*27.34))))))));
+  return [r, g, b];
+}
+
+function recolorBufferByMode(xyzArr, outRgbArr, baseRgbArr, count, mode) {
+  if (!xyzArr || !outRgbArr || !baseRgbArr || count === 0) return;
+  if (mode === "plane" && fittedPlane && fittedPlaneScanId === currentScanId) {
+    const n = fittedPlane.normal, d = fittedPlane.d;
+    const devs = new Float32Array(count);
+    const absDevs = new Float32Array(count);
+    for (let i = 0; i < count; i++) {
+      const hm = (n[0]*xyzArr[i*3] + n[1]*xyzArr[i*3+1] + n[2]*xyzArr[i*3+2] + d) * 1000.0;
+      devs[i] = hm;
+      absDevs[i] = Math.abs(hm);
+    }
+    const sorted = absDevs.slice().sort();
+    const span = Math.max(3.0, sorted[Math.min(count - 1, Math.floor(0.96 * count))]);
+    planeDevSpanMm = span;
+    for (let i = 0; i < count; i++) {
+      const [r, g, b] = turboRgbByte((devs[i] + span) / (2.0 * span));
+      outRgbArr[i*3] = r; outRgbArr[i*3+1] = g; outRgbArr[i*3+2] = b;
+    }
+  } else {
+    outRgbArr.set(baseRgbArr.subarray(0, count * 3));
+  }
+}
+
+function updateDepthRangeFromBuffer(xyzArr, count, zMinHint = null, zMaxHint = null) {
+  if (!xyzArr || count <= 0) {
+    depthStats = { valid: false, zMin: 0, zMax: 0, zLo: 0, zHi: 0 };
+    renderDepthLegend(hoverPickPt);
+    return;
+  }
+  const stride = Math.max(1, Math.floor(count / 4096));
+  const zs = [];
+  let zMin = Infinity, zMax = -Infinity;
+  for (let i = 0; i < count; i += stride) {
+    const z = xyzArr[i * 3 + 2];
+    if (!Number.isFinite(z)) continue;
+    zs.push(z);
+    if (z < zMin) zMin = z;
+    if (z > zMax) zMax = z;
+  }
+  if (!zs.length) {
+    depthStats = { valid: false, zMin: 0, zMax: 0, zLo: 0, zHi: 0 };
+    renderDepthLegend(hoverPickPt);
+    return;
+  }
+  zs.sort((a, b) => a - b);
+  const zLo = zs[Math.max(0, Math.floor(0.02 * (zs.length - 1)))];
+  const zHi = zs[Math.min(zs.length - 1, Math.floor(0.98 * (zs.length - 1)))];
+  depthStats = {
+    valid: true,
+    zMin: zMinHint !== null ? Math.min(zMin, zMinHint) : zMin,
+    zMax: zMaxHint !== null ? Math.max(zMax, zMaxHint) : zMax,
+    zLo,
+    zHi,
+  };
+  renderDepthLegend(hoverPickPt);
+}
+
+function renderDepthLegend(hoverPt = null) {
+  const c = $("depthLegendCanvas");
+  const mode = $("colorMode") ? $("colorMode").value : "depth";
+  const isPlane = mode === "plane" && fittedPlane && fittedPlaneScanId === currentScanId;
+  if ($("depthLegendTitle")) {
+    $("depthLegendTitle").textContent = isPlane ? "平面偏差色阶 Δh (mm)" : "颜色深度提示 (Z · Turbo)";
+  }
+
+  let lo = depthStats.zLo, hi = depthStats.zHi;
+  if (isPlane) {
+    const sp = Math.max(3.0, planeDevSpanMm || 10.0);
+    lo = -sp;
+    hi = sp;
+  }
+  const valid = isPlane || depthStats.valid;
+
+  let markerT = null;
+  if (hoverPt && valid) {
+    if (isPlane && fittedPlane) {
+      const n = fittedPlane.normal;
+      const hm = (n[0]*hoverPt[0] + n[1]*hoverPt[1] + n[2]*hoverPt[2] + fittedPlane.d) * 1000.0;
+      markerT = Math.max(0.0, Math.min(1.0, (hm - lo) / Math.max(1e-6, hi - lo)));
+      if ($("hoverDepthText")) {
+        $("hoverDepthText").textContent = `悬停 Δh: ${hm >= 0 ? "+" : ""}${hm.toFixed(2)} mm | Z=${hoverPt[2].toFixed(3)} m`;
+      }
+    } else {
+      markerT = Math.max(0.0, Math.min(1.0, (hoverPt[2] - lo) / Math.max(1e-6, hi - lo)));
+      if ($("hoverDepthText")) {
+        $("hoverDepthText").textContent = `悬停 Z=${hoverPt[2].toFixed(3)} m (${(hoverPt[0]*1000).toFixed(0)}, ${(hoverPt[1]*1000).toFixed(0)} mm)`;
+      }
+    }
+  } else if ($("hoverDepthText")) {
+    $("hoverDepthText").textContent = valid ? "悬停: 移动至点云查看深度" : "等待加载点云...";
+  }
+
+  if (c) {
+    const ctx = c.getContext("2d");
+    const w = c.width, h = c.height;
+    const img = ctx.createImageData(w, h);
+    for (let y = 0; y < h; y++) {
+      const t = 1.0 - y / Math.max(1, h - 1);
+      const [r, g, b] = turboRgbByte(t);
+      for (let x = 0; x < w; x++) {
+        const off = (y * w + x) * 4;
+        img.data[off] = r; img.data[off+1] = g; img.data[off+2] = b; img.data[off+3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    if (markerT !== null) {
+      const my = Math.round((1.0 - markerT) * (h - 1));
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, Math.max(0, my - 1), w, 2);
+    }
+  }
+
+  if (!valid) {
+    $("depthTickMax").textContent = "远: --";
+    $("depthTick75").textContent = "--";
+    $("depthTickMid").textContent = "--";
+    $("depthTick25").textContent = "--";
+    $("depthTickMin").textContent = "近: --";
+    $("depthSpanText").textContent = "深度跨度: --";
+    return;
+  }
+
+  if (isPlane) {
+    $("depthTickMax").textContent = `高 +${hi.toFixed(1)} mm`;
+    $("depthTick75").textContent = `+${(hi * 0.5).toFixed(1)} mm`;
+    $("depthTickMid").textContent = `0.0 mm`;
+    $("depthTick25").textContent = `${(lo * 0.5).toFixed(1)} mm`;
+    $("depthTickMin").textContent = `低 ${lo.toFixed(1)} mm`;
+    $("depthSpanText").textContent = `色阶范围: ±${hi.toFixed(1)} mm`;
+  } else {
+    const lerpZ = (f) => lo + (hi - lo) * f;
+    $("depthTickMax").textContent = `远 ${hi.toFixed(3)} m`;
+    $("depthTick75").textContent = `${lerpZ(0.75).toFixed(3)} m`;
+    $("depthTickMid").textContent = `${lerpZ(0.50).toFixed(3)} m`;
+    $("depthTick25").textContent = `${lerpZ(0.25).toFixed(3)} m`;
+    $("depthTickMin").textContent = `近 ${lo.toFixed(3)} m`;
+    const spanMm = (depthStats.zMax - depthStats.zMin) * 1000.0;
+    $("depthSpanText").textContent = `跨度 ΔZ: ${spanMm.toFixed(1)} mm (${depthStats.zMin.toFixed(2)}~${depthStats.zMax.toFixed(2)} m)`;
+  }
+}
+
+function applyCloudColorMode() {
+  if (!gl) return;
+  let mode = $("colorMode").value;
+  if (mode === "plane" && (!fittedPlane || fittedPlaneScanId !== currentScanId)) {
+    $("colorMode").value = "depth";
+    mode = "depth";
+  }
+  if (pointCount > 0 && liveXyz && liveRgb && depthRgb) {
+    recolorBufferByMode(liveXyz, liveRgb, depthRgb, pointCount, mode);
+    gl.bindBuffer(gl.ARRAY_BUFFER, colBuf);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, liveRgb.subarray(0, pointCount * 3));
+  }
+  if (meshVertCount > 0 && meshXyz && meshRgb && meshDepthRgb && meshScanId === currentScanId) {
+    recolorBufferByMode(meshXyz, meshRgb, meshDepthRgb, meshVertCount, mode);
+    gl.bindBuffer(gl.ARRAY_BUFFER, meshColBuf);
+    if (extUint && meshUnrolledVerts === 0) {
+      gl.bufferData(gl.ARRAY_BUFFER, meshRgb, gl.STATIC_DRAW);
+    } else if (meshFaces) {
+      const unRgb = new Uint8Array(meshTriCount * 9);
+      for (let t = 0; t < meshTriCount; t++) {
+        for (let k = 0; k < 3; k++) {
+          const vi = meshFaces[t*3 + k];
+          const di = (t*3 + k)*3;
+          unRgb[di] = meshRgb[vi*3]; unRgb[di+1] = meshRgb[vi*3+1]; unRgb[di+2] = meshRgb[vi*3+2];
+        }
+      }
+      gl.bufferData(gl.ARRAY_BUFFER, unRgb, gl.STATIC_DRAW);
+    }
+  }
+  const rMode = $("renderMode") ? $("renderMode").value : "points";
+  const useMesh = (rMode === "mesh" || rMode === "mesh_wire") && meshVertCount > 0 && meshXyz && meshScanId === currentScanId;
+  if (useMesh) {
+    updateDepthRangeFromBuffer(meshXyz, meshVertCount);
+  } else if (pointCount > 0 && liveXyz) {
+    updateDepthRangeFromBuffer(liveXyz, pointCount);
+  } else {
+    renderDepthLegend(hoverPickPt);
+  }
+  drawCloud();
+}
+
+async function pollLiveCloud(scanId) {
+  if (!scanId || liveFetchInFlight) return;
+  liveFetchInFlight = true;
+  try {
+    const r = await fetch(`/api/scans/live?scan_id=${encodeURIComponent(scanId)}&cursor=${liveCursor}&gen=${liveGen}`);
+    const d = await r.json();
+    if (!d.ok || !d.active) return;
+    if (d.reset || d.gen !== liveGen || liveScanId !== scanId) {
+      pointCount = 0;
+      liveCursor = 0;
+      liveScanId = scanId;
+      liveGen = d.gen;
+      if (d.total_points === 0) {
+        $("cloudTitle").textContent = `${scanId} (扫描中，等待激光点...)`;
+        $("cloudStats").textContent = "边扫边算已启动，激光扫过目标时将实时绘制三维点云";
+        drawCloud();
+        return;
+      }
+    }
+    if (d.delta_points > 0) {
+      const xyzChunk = new Float32Array(b64ToBytes(d.xyz_b64).buffer);
+      const rgbChunk = b64ToBytes(d.rgb_b64);
+      const wasEmpty = pointCount === 0;
+      ensureGpuCapacity(pointCount + d.delta_points);
+      if (gl) {
+        liveXyz.set(xyzChunk, pointCount * 3);
+        liveRgb.set(rgbChunk, pointCount * 3);
+        depthRgb.set(rgbChunk, pointCount * 3);
+        gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+        gl.bufferSubData(gl.ARRAY_BUFFER, pointCount * 12, xyzChunk);
+        gl.bindBuffer(gl.ARRAY_BUFFER, colBuf);
+        gl.bufferSubData(gl.ARRAY_BUFFER, pointCount * 3, rgbChunk);
+      }
+      pointCount += d.delta_points;
+      liveCursor = d.next_cursor;
+      camCenter = d.center;
+      if (wasEmpty) {
+        camDist = Math.max(0.6, d.radius * 2.2);
+        setView(0.20, -0.12);
+      } else {
+        drawCloud();
+      }
+      updateDepthRangeFromBuffer(liveXyz, pointCount, d.z_min_m, d.z_max_m);
+      $("cloudTitle").textContent = `${scanId} (实时扫描中...)`;
+      $("cloudStats").textContent = `实时点云生长: ${pointCount.toLocaleString()} 点 | Z=[${d.z_min_m}, ${d.z_max_m}] m`;
+    }
+  } catch (e) {
+  } finally {
+    liveFetchInFlight = false;
+  }
+}
+
+async function loadCloud(scanId, keepView = false) {
+  currentScanId = scanId;
+  if (fittedPlaneScanId !== scanId) {
+    fittedPlane = null;
+    fittedPlaneScanId = null;
+    $("planeInfoBox").style.display = "none";
+  }
+  fittedCircle = null;
+  pickedPoints = [];
+  hoverPickPt = null;
+  $("measureInfoBox").style.display = "none";
+  updateMeasureHud(null);
+  $("btnDownload").disabled = false;
+  const voxM = (parseFloat($("webVoxelMm").value) || 0) / 1000.0;
+  if (!keepView) $("cloudTitle").textContent = `正在加载 ${scanId} ...`;
+  const r = await fetch(`/api/scans/${encodeURIComponent(scanId)}/cloud?max_points=200000&voxel_m=${voxM}`);
+  const d = await r.json();
+  if (!d.ok) {
+    $("cloudTitle").textContent = `加载失败: ${d.error}`;
+    return;
+  }
+  $("btnRestoreRaw").disabled = !Boolean(d.has_raw_backup);
+  if (d.shown_points === 0) {
+    pointCount = 0;
+    updateDepthRangeFromBuffer(null, 0);
+    $("cloudTitle").textContent = `${scanId} (0 个点)`;
+    $("cloudStats").textContent = "未检测到满足阈值的激光点，可调低激光最小灰度后点“重算”";
+    drawCloud();
+    return;
+  }
+  const xyz = new Float32Array(b64ToBytes(d.xyz_b64).buffer);
+  const rgb = b64ToBytes(d.rgb_b64);
+  if (gl) {
+    ensureGpuCapacity(d.shown_points);
+    liveXyz.set(xyz, 0);
+    liveRgb.set(rgb, 0);
+    depthRgb.set(rgb, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, xyz);
+    gl.bindBuffer(gl.ARRAY_BUFFER, colBuf);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, rgb);
+  }
+  pointCount = d.shown_points;
+  liveScanId = scanId;
+  hasRawBackup = Boolean(d.has_raw_backup);
+  hasMesh = Boolean(d.has_mesh);
+  if (!hasMesh && meshScanId === scanId) {
+    meshVertCount = 0; meshTriCount = 0; meshEdgeCount = 0; meshScanId = null;
+  }
+  $("btnExportStl").disabled = !hasMesh;
+  $("btnExportObj").disabled = !hasMesh;
+  if (!hasMesh && $("renderMode") && $("renderMode").value !== "points") {
+    $("renderMode").value = "points";
+  }
+  camCenter = d.center;
+  if ($("colorMode").value === "plane" && fittedPlane && fittedPlaneScanId === scanId) {
+    applyCloudColorMode();
+  } else {
+    updateDepthRangeFromBuffer(liveXyz, pointCount, d.z_min_m, d.z_max_m);
+  }
+  if (!keepView) {
+    camDist = Math.max(0.6, d.radius * 2.2);
+    setView(0.20, -0.12);
+  } else {
+    drawCloud();
+  }
+  if (hasMesh && $("renderMode") && $("renderMode").value !== "points") {
+    await loadMesh(scanId, true);
+  }
+  currentScanDyMeta = {
+    dy: d.epipolar_dy_full_px,
+    measured: d.measured_epipolar_dy_px,
+    verified: d.epipolar_dy_verified,
+    realigned: d.epipolar_auto_realigned,
+  };
+  autoHoleResult = d.hole_verification || null;
+  autoHoleScanId = scanId;
+  renderHoleVerification();
+  drawCloud();
+  const dyTag = (typeof d.epipolar_dy_full_px === "number" && (d.epipolar_dy_verified || Math.abs(d.epipolar_dy_full_px) > 0.05))
+    ? ` [dy=${d.epipolar_dy_full_px >= 0 ? "+" : ""}${Number(d.epipolar_dy_full_px).toFixed(2)}px]` : "";
+  $("cloudTitle").textContent = scanId + dyTag + (d.has_raw_backup ? " [已后处理]" : "") + (hasMesh ? " [含实体网格]" : "");
+  $("cloudStats").textContent = `网页降采样展示: ${d.shown_points.toLocaleString()} / 原始 ${d.raw_points.toLocaleString()} 点 | Z=[${d.z_min_m}, ${d.z_max_m}] m`;
+  renderScanList();
+}
+
+function clearMeshBuffers() {
+  meshVertCount = 0;
+  meshTriCount = 0;
+  meshEdgeCount = 0;
+  meshScanId = null;
+  meshUnrolledVerts = 0;
+  meshXyz = null; meshNorm = null; meshRgb = null; meshDepthRgb = null; meshFaces = null;
+}
+
+async function loadMesh(scanId, keepView = true) {
+  if (!gl || !scanId) return false;
+  const r = await fetch(`/api/scans/${encodeURIComponent(scanId)}/mesh`);
+  const d = await r.json();
+  if (!d.ok || d.tri_count === 0) {
+    $("surfaceMsg").textContent = "加载网格失败: " + (d.error || "空网格");
+    return false;
+  }
+  const xyz = new Float32Array(b64ToBytes(d.xyz_b64).buffer);
+  const norm = new Float32Array(b64ToBytes(d.norm_b64).buffer);
+  const rgb = b64ToBytes(d.rgb_b64);
+  const idx = new Uint32Array(b64ToBytes(d.idx_b64).buffer);
+
+  meshXyz = xyz;
+  meshNorm = norm;
+  meshDepthRgb = new Uint8Array(rgb);
+  meshRgb = new Uint8Array(rgb);
+  meshFaces = idx;
+  meshVertCount = d.vertex_count;
+  meshTriCount = d.tri_count;
+  meshScanId = scanId;
+  hasMesh = true;
+  meshUnrolledVerts = 0;
+  $("btnExportStl").disabled = false;
+  $("btnExportObj").disabled = false;
+
+  if (extUint) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, meshPosBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, xyz, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, meshNormBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, norm, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, meshColBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, meshRgb, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, meshIdxBuf);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
+    // Deduplicate wireframe edge indices (limit cleanly to avoid excessive JS Set overhead on huge meshes)
+    meshEdgeCount = 0;
+    if (d.tri_count <= 260000) {
+      const seen = new Set();
+      const edges = new Uint32Array(d.tri_count * 6);
+      let ec = 0;
+      const pushE = (u, v) => {
+        const a = u < v ? u : v, b = u < v ? v : u;
+        const k = a * 1048576 + b;
+        if (!seen.has(k)) { seen.add(k); edges[ec*2] = a; edges[ec*2+1] = b; ec++; }
+      };
+      for (let t = 0; t < d.tri_count; t++) {
+        const a = idx[t*3], b = idx[t*3+1], c = idx[t*3+2];
+        pushE(a, b); pushE(b, c); pushE(c, a);
+      }
+      meshEdgeCount = ec;
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, meshEdgeBuf);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, edges.subarray(0, ec * 2), gl.STATIC_DRAW);
+    }
+  } else {
+    // Fallback for WebGL1 without OES_element_index_uint: unroll non-indexed triangles
+    meshUnrolledVerts = d.tri_count * 3;
+    const unXyz = new Float32Array(meshUnrolledVerts * 3);
+    const unNorm = new Float32Array(meshUnrolledVerts * 3);
+    const unRgb = new Uint8Array(meshUnrolledVerts * 3);
+    for (let t = 0; t < d.tri_count; t++) {
+      for (let k = 0; k < 3; k++) {
+        const vi = idx[t*3 + k], di = (t*3 + k) * 3;
+        unXyz[di] = xyz[vi*3]; unXyz[di+1] = xyz[vi*3+1]; unXyz[di+2] = xyz[vi*3+2];
+        unNorm[di] = norm[vi*3]; unNorm[di+1] = norm[vi*3+1]; unNorm[di+2] = norm[vi*3+2];
+        unRgb[di] = rgb[vi*3]; unRgb[di+1] = rgb[vi*3+1]; unRgb[di+2] = rgb[vi*3+2];
+      }
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, meshPosBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, unXyz, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, meshNormBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, unNorm, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, meshColBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, unRgb, gl.STATIC_DRAW);
+  }
+
+  if ($("colorMode").value === "plane" && fittedPlane && fittedPlaneScanId === scanId) {
+    applyCloudColorMode();
+  } else {
+    updateDepthRangeFromBuffer(meshXyz, meshVertCount, d.z_min_m, d.z_max_m);
+  }
+  camCenter = d.center;
+  if (!keepView) {
+    camDist = Math.max(0.6, d.radius * 2.2);
+    setView(0.20, -0.12);
+  } else {
+    drawCloud();
+  }
+  $("cloudStats").textContent =
+    `实体网格: ${d.vertex_count.toLocaleString()} 顶点 / ${d.tri_count.toLocaleString()} 三角面片 | Z=[${d.z_min_m}, ${d.z_max_m}] m`;
+  return true;
+}
+
+async function onRenderModeChange() {
+  const mode = $("renderMode").value;
+  if (mode === "points") {
+    if (currentScanId && pointCount > 0) {
+      $("cloudTitle").textContent = currentScanId + (hasRawBackup ? " [已后处理]" : "") + (hasMesh ? " [含实体网格]" : "");
+      if ($("colorMode").value === "plane" && fittedPlane && fittedPlaneScanId === currentScanId) {
+        applyCloudColorMode();
+      } else {
+        updateDepthRangeFromBuffer(liveXyz, pointCount);
+        drawCloud();
+      }
+    }
+    return;
+  }
+  if (!currentScanId) { $("renderMode").value = "points"; return; }
+  if (!hasMesh) {
+    alert("当前扫描尚未重建实体网格，请先点击左侧“重建三维实体网格”。");
+    $("renderMode").value = "points";
+    return;
+  }
+  if (meshScanId !== currentScanId || meshTriCount === 0) {
+    await loadMesh(currentScanId, true);
+  } else {
+    $("cloudStats").textContent =
+      `实体网格: ${meshVertCount.toLocaleString()} 顶点 / ${meshTriCount.toLocaleString()} 三角面片`;
+    if ($("colorMode").value === "plane" && fittedPlane && fittedPlaneScanId === currentScanId) {
+      applyCloudColorMode();
+    } else {
+      updateDepthRangeFromBuffer(meshXyz, meshVertCount);
+      drawCloud();
+    }
+  }
+}
+
+async function runUpsample() {
+  if (!currentScanId) { alert("请先加载一组扫描点云"); return; }
+  const method = $("sr_method") ? $("sr_method").value : "rimls";
+  const body = {
+    method: method,
+    target_spacing_mm: parseFloat($("sr_spacing_mm").value) || 2.5,
+    normal_radius_mm: parseFloat($("sr_normal_rad_mm").value) || 18.0,
+    smooth_iters: Math.max(0, parseInt($("sr_smooth_iters").value, 10) || 0),
+    pre_ror: true,
+  };
+  $("btnRunUpsample").disabled = true;
+  $("btnRunMesh").disabled = true;
+  $("surfaceMsg").textContent = method === "npu"
+    ? "正在执行 ROR 去噪与 RK3588 NPU 4× 点云超分..."
+    : "正在执行法向保边去噪与 RIMLS 曲面超分...";
+  try {
+    const r = await fetch(`/api/scans/${encodeURIComponent(currentScanId)}/upsample`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const d = await r.json();
+    if (!d.ok) { $("surfaceMsg").textContent = "曲面超分失败: " + d.error; return; }
+    const st = d.stats;
+    const mLabel = (st.method === "npu" || method === "npu") ? "RK3588 NPU 4×" : "RIMLS";
+    $("surfaceMsg").textContent =
+      `${mLabel} 超分完成：${st.initial_points.toLocaleString()} → ${st.final_points.toLocaleString()} 点 (+${st.added_points.toLocaleString()}, ${st.elapsed_s}s)`;
+    $("renderMode").value = "points";
+    await loadScans();
+    await loadCloud(currentScanId, true);
+  } finally {
+    $("btnRunUpsample").disabled = false;
+    $("btnRunMesh").disabled = false;
+  }
+}
+
+async function runReconstructMesh() {
+  if (!currentScanId) { alert("请先加载一组扫描点云"); return; }
+  const upsampleMethod = $("sr_method") ? $("sr_method").value : "rimls";
+  const body = {
+    voxel_size_mm: parseFloat($("mesh_voxel_mm").value) || 5.0,
+    upsample_before_mesh: Boolean($("mesh_auto_upsample").checked),
+    upsample_method: upsampleMethod,
+    target_spacing_mm: parseFloat($("sr_spacing_mm").value) || 2.5,
+    normal_radius_mm: parseFloat($("sr_normal_rad_mm").value) || 18.0,
+    smooth_iters: Math.max(0, parseInt($("sr_smooth_iters").value, 10) || 0),
+    taubin_iters: Math.max(0, parseInt($("mesh_taubin_iters").value, 10) || 0),
+    pre_ror: true,
+  };
+  $("btnRunUpsample").disabled = true;
+  $("btnRunMesh").disabled = true;
+  $("surfaceMsg").textContent = "正在执行 C++ 多核法向估计与隐式表面构网 (IMLS Marching Cubes)...";
+  try {
+    const r = await fetch(`/api/scans/${encodeURIComponent(currentScanId)}/reconstruct_mesh`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const d = await r.json();
+    if (!d.ok) { $("surfaceMsg").textContent = "三维构网失败: " + d.error; return; }
+    const rep = d.report;
+    $("surfaceMsg").textContent =
+      `实体网格重建完成：${rep.vertex_count.toLocaleString()} 顶点 / ${rep.tri_count.toLocaleString()} 三角面片 | 面积 ${rep.surface_area_m2} m² (${rep.total_elapsed_s}s)`;
+    hasMesh = true;
+    $("renderMode").value = "mesh";
+    await loadScans();
+    await loadMesh(currentScanId, true);
+    $("cloudTitle").textContent = currentScanId + (hasRawBackup ? " [已后处理]" : "") + " [含实体网格]";
+  } finally {
+    $("btnRunUpsample").disabled = false;
+    $("btnRunMesh").disabled = false;
+  }
+}
+
+function exportMesh(fmt) {
+  if (!currentScanId || !hasMesh) return;
+  const unit = fmt === "stl" ? "mm" : "m";
+  window.location.href = `/api/scans/${encodeURIComponent(currentScanId)}/mesh/export?fmt=${encodeURIComponent(fmt)}&unit=${unit}`;
+}
+
+let hasRawBackup = false;
+
+function renderPlaneInfo(pl) {
+  const box = $("planeInfoBox");
+  if (!pl) {
+    box.style.display = "none";
+    return;
+  }
+  box.style.display = "block";
+  box.innerHTML =
+    `<strong style="color:#7dd3fc;">${pl.seeded ? "局部种子平面" : "RANSAC 基准平面"}</strong> ` +
+    `(倾角 ${pl.tilt_deg}° | 内点 ${pl.inlier_count.toLocaleString()} / ${pl.inlier_ratio_pct}%)<br>` +
+    `方程: ${pl.equation}<br>` +
+    `平面度 RMSE: <strong>${pl.rmse_mm} mm</strong> ｜ 鲁棒 PV (P98-P02): <strong>${pl.flatness_robust_pv_mm} mm</strong>`;
+}
+
+function renderHoleVerification() {
+  const box = $("holeVerifyBox");
+  const hud = $("holeVerifyHud");
+  const dyM = currentScanDyMeta;
+  const dyLine = (dyM && typeof dyM.dy === "number")
+    ? `极线补偿 dy: <strong style="color:${dyM.verified ? "#7ee787" : "#ffa657"};">${dyM.dy >= 0 ? "+" : ""}${dyM.dy.toFixed(2)} px</strong> ${dyM.verified ? (dyM.realigned ? "(自动补偿重算)" : "(已实测核对)") : "(未补偿/旧数据)"}`
+    : `极线补偿 dy: <span style="color:#8b949e;">未知</span>`;
+  if (!currentScanId) {
+    if (box) box.style.display = "none";
+    if (hud) hud.style.display = "none";
+    return;
+  }
+  const hv = (autoHoleScanId === currentScanId) ? autoHoleResult : null;
+  if (!hv) {
+    if (box) {
+      box.style.display = "block";
+      box.innerHTML = `${dyLine}<br><span style="color:#8b949e;">如需检验台架或工件圆孔，请点击“拟合圆孔并校验精度”</span>`;
+    }
+    if (hud) hud.style.display = "none";
+    return;
+  }
+  if (!hv.found) {
+    if (box) {
+      box.style.display = "block";
+      box.innerHTML = `${dyLine}<br><span style="color:#ffa657;">${hv.message || "未检测到规则圆孔阵列"}</span>`;
+    }
+    if (hud) {
+      hud.style.display = "block";
+      hud.innerHTML = `<div style="font-weight:600;color:#9ecbff;margin-bottom:3px;">精度与孔径校验</div><div>${dyLine}</div><div style="color:#ffa657;margin-top:3px;">主平面未检出规则圆孔</div>`;
+    }
+    return;
+  }
+  const errLine = (typeof hv.error_mm === "number")
+    ? `<br>参考 Ø${hv.expected_diam_mm.toFixed(1)}mm 偏差: <strong style="color:${hv.pass ? "#4ade80" : "#ff7b72"};">${hv.error_mm >= 0 ? "+" : ""}${hv.error_mm.toFixed(2)} mm (${hv.rel_error_pct.toFixed(2)}%) · ${hv.pass ? "✓ 通过" : "⚠ 偏离"}</strong>`
+    : "";
+  const pitchLine = (hv.grid_pitch_x_mm || hv.grid_pitch_y_mm)
+    ? `<br>孔阵距: X=${hv.grid_pitch_x_mm || "--"} mm · Y=${hv.grid_pitch_y_mm || "--"} mm` : "";
+  if (box) {
+    box.style.display = "block";
+    box.innerHTML = `${dyLine}<br>自动识别 <strong style="color:#22d3ee;">${hv.hole_count} 孔</strong> (@ Z=${hv.center_z_m}m, 平面RMS=${hv.plane_rmse_mm}mm)<br>` +
+      `联合拟合: <strong style="color:#4ade80;">Ø = ${hv.stacked_diameter_mm.toFixed(2)} mm</strong> (中位 ${hv.diameter_median_mm.toFixed(2)}, σ=${hv.diameter_std_mm}, 轮廓RMS=${hv.stacked_rms_mm}mm)` +
+      pitchLine + errLine;
+  }
+  if (hud) {
+    hud.style.display = "block";
+    const hudErr = (typeof hv.error_mm === "number")
+      ? `<div>对比 Ø${hv.expected_diam_mm.toFixed(1)}: <strong style="color:${hv.pass ? "#4ade80" : "#ff7b72"};">${hv.error_mm >= 0 ? "+" : ""}${hv.error_mm.toFixed(2)}mm (${hv.rel_error_pct.toFixed(1)}%)</strong></div>` : "";
+    hud.innerHTML = `<div style="font-weight:600;color:#67e8f9;margin-bottom:3px;">实时孔径与精度校验</div>` +
+      `<div>${dyLine}</div>` +
+      `<div>识别 <strong>${hv.hole_count} 孔</strong> · Z=${hv.center_z_m}m (平面 ${hv.plane_rmse_mm}mm)</div>` +
+      `<div>拟合径: <strong style="color:#4ade80;">Ø ${hv.stacked_diameter_mm.toFixed(2)} mm</strong> (±${hv.diameter_std_mm})</div>` +
+      hudErr;
+  }
+}
+
+async function verifyCurrentHoles() {
+  if (!currentScanId) { alert("请先加载一组扫描点云"); return; }
+  const btn = $("btnVerifyHoles");
+  if (btn) btn.disabled = true;
+  const box = $("holeVerifyBox");
+  if (box) { box.style.display = "block"; box.textContent = "正在拟合圆孔并校验精度..."; }
+  try {
+    const expRaw = $("expected_hole_mm") ? $("expected_hole_mm").value.trim() : "";
+    const body = { persist: true };
+    if (expRaw !== "" && parseFloat(expRaw) > 0) body.expected_diam_mm = parseFloat(expRaw);
+    if (fittedPlane && fittedPlaneScanId === currentScanId) body.plane = fittedPlane;
+    const r = await fetch(`/api/scans/${encodeURIComponent(currentScanId)}/verify_holes`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const d = await r.json();
+    if (!d.ok) { alert("孔径校验失败: " + d.error); return; }
+    autoHoleResult = d.hole_verification;
+    autoHoleScanId = currentScanId;
+    renderHoleVerification();
+    drawCloud();
+    await loadScans();
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function clearFittedPlane() {
+  fittedPlane = null;
+  fittedPlaneScanId = null;
+  renderPlaneInfo(null);
+  $("colorMode").value = "depth";
+  applyCloudColorMode();
+}
+
+function updateMeasureHud(htmlText = null) {
+  const hud = $("viewerMeasureHud");
+  if (!hud) return;
+  const m = $("pickMode") ? $("pickMode").value : "orbit";
+  if (htmlText) {
+    hud.style.display = "block";
+    hud.innerHTML = htmlText + `<div style="margin-top:4px;display:flex;gap:6px;"><button class="btn-sm" onclick="clearGeometryOverlay()">清除标注</button></div>`;
+    return;
+  }
+  if (m === "dist") {
+    hud.style.display = "block";
+    hud.innerHTML = `<span style="color:#fde047;font-weight:600;">两点测距已激活</span>：左键点击 P1 与 P2（可拖拽旋转）`;
+  } else if (m === "circle") {
+    hud.style.display = "block";
+    hud.innerHTML = `<span style="color:#4ade80;font-weight:600;">三点拟合圆</span>：依次点击圆周 3 点`;
+  } else if (m === "local_plane") {
+    hud.style.display = "block";
+    hud.innerHTML = `<span style="color:#79c0ff;font-weight:600;">局部平面</span>：左键点击表面拟合 150 mm 邻域`;
+  } else {
+    hud.style.display = "none";
+  }
+}
+
+function clearGeometryOverlay() {
+  pickedPoints = [];
+  fittedCircle = null;
+  lastPickAction = $("pickMode") ? $("pickMode").value : "orbit";
+  $("measureInfoBox").style.display = "none";
+  updateMeasureHud(null);
+  drawCloud();
+}
+
+function toggleDistMeasure() {
+  const sel = $("pickMode");
+  if (!sel) return;
+  sel.value = sel.value === "dist" ? "orbit" : "dist";
+  onPickModeChange();
+}
+
+function onPickModeChange() {
+  const m = $("pickMode").value;
+  pickedPoints = [];
+  fittedCircle = null;
+  lastPickAction = m;
+  $("measureInfoBox").style.display = "none";
+  if ($("btnMeasureDist")) {
+    $("btnMeasureDist").classList.toggle("btn-active", m === "dist");
+  }
+  canvas.style.cursor = (m === "orbit") ? "grab" : "crosshair";
+  const hints = {
+    orbit: "左键拖拽：旋转视角 ｜ 滚轮：缩放 ｜ 右键拖拽：平移 ｜ Shift+点击：快速拾取点测距 ｜ 颜色代表深度 Z",
+    dist: "两点测距模式：左键点击两个 3D 点测量空间距离（仍可拖拽旋转视角）",
+    circle: "三点拟合圆模式：在圆孔边缘依次点击 3 个 3D 点计算直径",
+    local_plane: "局部平面模式：左键点击任意表面点，在其 150 mm 邻域内拟合局部平面",
+  };
+  $("viewerHint").textContent = hints[m] || hints.orbit;
+  updateMeasureHud(null);
+  drawCloud();
+}
+
+async function fitMainPlane(seedPt = null) {
+  if (!currentScanId) { alert("请先加载一组扫描点云"); return; }
+  const btn = $("btnFitPlane");
+  btn.disabled = true;
+  try {
+    const body = { dist_thresh_mm: parseFloat($("pp_plane_thresh_mm").value) || 3.0 };
+    if (seedPt) { body.seed_point = seedPt; body.seed_radius_mm = 150.0; }
+    const r = await fetch(`/api/scans/${encodeURIComponent(currentScanId)}/fit_plane`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const d = await r.json();
+    if (!d.ok) { alert("拟合平面失败: " + d.error); return; }
+    fittedPlane = d.plane;
+    fittedPlaneScanId = currentScanId;
+    renderPlaneInfo(fittedPlane);
+    applyCloudColorMode();
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function handleCanvasPick(clientX, clientY, mode) {
+  const pt = pick3DPoint(clientX, clientY);
+  if (!pt) return;
+  lastPickAction = mode;
+  if (mode === "local_plane") {
+    pickedPoints = [pt];
+    drawCloud();
+    await fitMainPlane(pt);
+    return;
+  }
+  if (mode === "dist") {
+    if (pickedPoints.length >= 2) pickedPoints = [];
+    pickedPoints.push(pt);
+    const mb = $("measureInfoBox");
+    mb.style.display = "block";
+    if (pickedPoints.length === 1) {
+      let extra = "";
+      if (fittedPlane && fittedPlaneScanId === currentScanId) {
+        const h = (fittedPlane.normal[0]*pt[0] + fittedPlane.normal[1]*pt[1] + fittedPlane.normal[2]*pt[2] + fittedPlane.d) * 1000.0;
+        extra = ` | 距拟合平面 h=${h >= 0 ? "+" : ""}${h.toFixed(2)} mm`;
+      }
+      const msg1 = `已选 P1 (${(pt[0]*1000).toFixed(1)}, ${(pt[1]*1000).toFixed(1)}, ${(pt[2]*1000).toFixed(1)}) mm${extra}，请点击 P2`;
+      mb.innerHTML = msg1;
+      updateMeasureHud(msg1);
+    } else {
+      const a = pickedPoints[0], b = pickedPoints[1];
+      const dMm = Math.hypot(b[0]-a[0], b[1]-a[1], b[2]-a[2]) * 1000.0;
+      const dx = (b[0]-a[0])*1000.0, dy = (b[1]-a[1])*1000.0, dz = (b[2]-a[2])*1000.0;
+      let hStr = "";
+      if (fittedPlane && fittedPlaneScanId === currentScanId) {
+        const ha = (fittedPlane.normal[0]*a[0] + fittedPlane.normal[1]*a[1] + fittedPlane.normal[2]*a[2] + fittedPlane.d) * 1000.0;
+        const hb = (fittedPlane.normal[0]*b[0] + fittedPlane.normal[1]*b[1] + fittedPlane.normal[2]*b[2] + fittedPlane.d) * 1000.0;
+        hStr = `<br>距平面高度: h1=${ha.toFixed(2)} mm, h2=${hb.toFixed(2)} mm, Δh=${(hb-ha).toFixed(2)} mm`;
+      }
+      const msg2 = `两点空间距离: <strong style="color:#fde047;">${dMm.toFixed(2)} mm</strong><br>ΔX=${dx.toFixed(1)}, ΔY=${dy.toFixed(1)}, ΔZ=${dz.toFixed(1)} mm${hStr}`;
+      mb.innerHTML = msg2;
+      updateMeasureHud(msg2);
+    }
+    drawCloud();
+    return;
+  }
+  if (mode === "circle") {
+    if (pickedPoints.length >= 3) { pickedPoints = []; fittedCircle = null; }
+    pickedPoints.push(pt);
+    const mb = $("measureInfoBox");
+    mb.style.display = "block";
+    if (pickedPoints.length < 3) {
+      const mc = `三点拟合圆：已选 ${pickedPoints.length}/3 个圆周点`;
+      mb.textContent = mc;
+      updateMeasureHud(mc);
+      drawCloud();
+      return;
+    }
+    const r = await fetch(`/api/scans/${encodeURIComponent(currentScanId)}/fit_circle`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ points: pickedPoints }),
+    });
+    const d = await r.json();
+    if (!d.ok) {
+      mb.textContent = `拟合圆失败: ${d.error}`;
+      updateMeasureHud(`拟合圆失败: ${d.error}`);
+      drawCloud();
+      return;
+    }
+    fittedCircle = d.circle;
+    const mcOk = `3D 拟合圆: <strong style="color:#4ade80;">直径 Ø = ${fittedCircle.diameter_mm} mm</strong> (半径 ${fittedCircle.radius_mm} mm | 误差 ${fittedCircle.rmse_mm} mm)`;
+    mb.innerHTML = mcOk;
+    updateMeasureHud(mcOk);
+    drawCloud();
+  }
+}
+
+function onOutlierMethodChange() {
+  const m = $("pp_outlier_method").value;
+  if (m === "sor") {
+    $("pp_param_a_lbl").childNodes[0].nodeValue = "近邻点数 k ";
+    $("pp_param_a").value = 8;
+    $("pp_param_b_lbl").childNodes[0].nodeValue = "标准差倍数 σ ";
+    $("pp_param_b").value = 2.0;
+  } else {
+    $("pp_param_a_lbl").childNodes[0].nodeValue = "滤波半径 (mm) ";
+    $("pp_param_a").value = 15;
+    $("pp_param_b_lbl").childNodes[0].nodeValue = "最少邻域点数 ";
+    $("pp_param_b").value = 5;
+  }
+}
+
+async function runPostprocess() {
+  if (!currentScanId) { alert("请先加载一组扫描点云"); return; }
+  const m = $("pp_outlier_method").value;
+  const pa = parseFloat($("pp_param_a").value) || 15;
+  const pb = parseFloat($("pp_param_b").value) || 5;
+  const body = {
+    outlier_method: m,
+    ror_radius_mm: m === "ror" ? pa : 15.0,
+    ror_min_neighbors: m === "ror" ? Math.round(pb) : 5,
+    sor_k: m === "sor" ? Math.round(pa) : 8,
+    sor_std_ratio: m === "sor" ? pb : 2.0,
+    smooth_enabled: Boolean($("pp_smooth").checked),
+    smooth_radius_mm: 6.0,
+    plane_action: $("pp_plane_action").value,
+    plane_dist_thresh_mm: parseFloat($("pp_plane_thresh_mm").value) || 3.0,
+    plane_keep_offset_mm: parseFloat($("pp_plane_offset_mm").value) || 2.0,
+    voxel_size_mm: parseFloat($("pp_voxel_mm").value) || 0.0,
+  };
+  if (fittedPlane && fittedPlaneScanId === currentScanId && body.plane_action !== "none") {
+    body.plane = fittedPlane;
+  }
+  $("btnRunPost").disabled = true;
+  $("postMsg").textContent = "正在执行点云后处理并更新 .ply ...";
+  try {
+    const r = await fetch(`/api/scans/${encodeURIComponent(currentScanId)}/postprocess`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const d = await r.json();
+    if (!d.ok) { $("postMsg").textContent = "后处理失败: " + d.error; return; }
+    const rep = d.report;
+    $("postMsg").textContent = `完成：${rep.initial_points} → ${rep.final_points} 点 (去飞点 ${rep.outliers_removed}, 平面剔除 ${rep.plane_removed})`;
+    fittedPlane = null;
+    fittedPlaneScanId = null;
+    renderPlaneInfo(null);
+    autoHoleResult = null;
+    renderHoleVerification();
+    $("colorMode").value = "depth";
+    await loadScans();
+    await loadCloud(currentScanId, true);
+  } finally {
+    $("btnRunPost").disabled = false;
+  }
+}
+
+async function restoreRawCloud() {
+  if (!currentScanId) return;
+  $("btnRestoreRaw").disabled = true;
+  $("postMsg").textContent = "正在还原原始点云...";
+  try {
+    const r = await fetch(`/api/scans/${encodeURIComponent(currentScanId)}/restore_raw`, { method: "POST" });
+    const d = await r.json();
+    if (!d.ok) { $("postMsg").textContent = "还原失败: " + d.error; return; }
+    $("postMsg").textContent = `已还原原始点云 (${d.summary.final_points} 点)`;
+    fittedPlane = null;
+    fittedPlaneScanId = null;
+    renderPlaneInfo(null);
+    autoHoleResult = null;
+    renderHoleVerification();
+    $("colorMode").value = "depth";
+    await loadScans();
+    await loadCloud(currentScanId, true);
+  } finally {
+    $("btnRestoreRaw").disabled = false;
+  }
+}
+
+function reloadCurrentCloud() { if (currentScanId) loadCloud(currentScanId); }
+function downloadPly() { if (currentScanId) window.location.href = `/api/scans/${encodeURIComponent(currentScanId)}/ply`; }
+const PREF_IDS = [
+  "exposure_us", "gain_db", "min_intensity", "min_contrast", "z_min_m", "z_max_m",
+  "camera_mode", "roi_width", "roi_height", "roi_offset_x", "roi_offset_y",
+  "left_deg", "right_deg", "speed_rad_s", "step_deg", "center_mode", "control_mode",
+  "expected_hole_mm", "webVoxelMm", "ptSize", "sr_method", "fuse_voxel_mm"
+];
+const PREFS_KEY = "stereo_v2_prefs_20261215b";
+let hasSavedCenterMode = false;
+
+function savePrefs() {
+  try {
+    const data = {};
+    for (const id of PREF_IDS) {
+      const el = $(id);
+      if (el) data[id] = el.value;
+    }
+    localStorage.setItem(PREFS_KEY, JSON.stringify(data));
+  } catch (e) {}
+}
+
+function loadPrefs() {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (!raw) return;
+    const data = JSON.parse(raw);
+    if (!data || typeof data !== "object") return;
+    hasSavedCenterMode = typeof data.center_mode === "string" && data.center_mode.length > 0;
+    for (const id of PREF_IDS) {
+      const el = $(id);
+      if (el && data[id] !== undefined && data[id] !== null) {
+        el.value = String(data[id]);
+      }
+    }
+  } catch (e) {}
+}
+
+function setExp(v) { $("exposure_us").value = v; savePrefs(); }
+function onCameraModeChange() {
+  const mode = $("camera_mode").value;
+  $("customRoiBox").style.display = mode === "custom" ? "grid" : "none";
+  savePrefs();
+}
+function setDensity(mode, spd, step) {
+  $("camera_mode").value = String(mode);
+  onCameraModeChange();
+  const curExp = parseInt($("exposure_us").value, 10) || 0;
+  if (curExp > 10000 || curExp < 100) $("exposure_us").value = 9000;
+  $("speed_rad_s").value = spd;
+  $("step_deg").value = step;
+  $("control_mode").value = "MIT_SERVO";
+  savePrefs();
+}
+
+function readParams() {
+  const mode = $("camera_mode").value;
+  const out = {
+    exposure_us: parseInt($("exposure_us").value, 10),
+    gain_db: parseFloat($("gain_db").value),
+    camera_mode: mode,
+    min_intensity: parseFloat($("min_intensity").value),
+    min_contrast: parseFloat($("min_contrast").value),
+    z_min_m: parseFloat($("z_min_m").value),
+    z_max_m: parseFloat($("z_max_m").value),
+    left_deg: parseFloat($("left_deg").value),
+    right_deg: parseFloat($("right_deg").value),
+    speed_rad_s: parseFloat($("speed_rad_s").value),
+    step_deg: parseFloat($("step_deg").value),
+    cycles: 1,
+    dark_reference: $("darkRef").checked,
+    one_way: true,
+    center_mode: $("center_mode").value,
+    control_mode: $("control_mode").value,
+  };
+  if (mode === "custom") {
+    out.binning = 1;
+    out.roi_width = parseInt($("roi_width").value, 10) || 1224;
+    out.roi_height = parseInt($("roi_height").value, 10) || 1024;
+    const ox = $("roi_offset_x").value.trim();
+    const oy = $("roi_offset_y").value.trim();
+    if (ox !== "") out.roi_offset_x = parseInt(ox, 10);
+    if (oy !== "") out.roi_offset_y = parseInt(oy, 10);
+  }
+  return out;
+}
+
+function onCenterModeChange() {
+  const isLim = $("center_mode").value === "limits";
+  $("left_deg").disabled = isLim;
+  $("right_deg").disabled = isLim;
+}
+
+let limitsAutoSelected = false;
+function renderLimits(lim) {
+  if (!lim) return;
+  const lStr = lim.left_deg !== null && lim.left_deg !== undefined ? `${lim.left_deg}°` : "未设";
+  const rStr = lim.right_deg !== null && lim.right_deg !== undefined ? `${lim.right_deg}°` : "未设";
+  const spanStr = lim.ready ? ` ｜ 安全跨度: ${lim.span_deg}°` : "";
+  $("limitInfo").textContent = `左限位: ${lStr} ｜ 右限位: ${rStr}${spanStr}`;
+  const b = $("limitBadge");
+  if (lim.ready) {
+    b.textContent = "防撞保护已启用";
+    b.className = "badge ok";
+    if (!limitsAutoSelected && !hasSavedCenterMode) {
+      limitsAutoSelected = true;
+      $("center_mode").value = "limits";
+      onCenterModeChange();
+    }
+  } else if (lim.left_deg !== null || lim.right_deg !== null) {
+    b.textContent = "待补全另一侧";
+    b.className = "badge busy";
+  } else {
+    b.textContent = "未设限位";
+    b.className = "badge";
+  }
+}
+
+async function markLimit(side) {
+  const r = await fetch("/api/limits/mark", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ side }),
+  });
+  const d = await r.json();
+  if (!d.ok) { alert("记录限位失败: " + d.error); return; }
+  renderLimits(d.limits);
+  if (d.limits && d.limits.ready) {
+    $("center_mode").value = "limits";
+    onCenterModeChange();
+  }
+  pollMotor();
+}
+
+async function clearLimits() {
+  if (!confirm("确定清除已保存的左右安全限位吗？")) return;
+  const r = await fetch("/api/limits/clear", { method: "POST" });
+  const d = await r.json();
+  if (!d.ok) { alert("清除失败: " + d.error); return; }
+  renderLimits(d.limits);
+  if ($("center_mode").value === "limits") {
+    $("center_mode").value = "current";
+    onCenterModeChange();
+  }
+}
+
+function renderLaser(l) {
+  if (!l) return;
+  const hb = $("laserBadge"), db = $("laserDebugBadge");
+  if (!l.ok && l.error?.startsWith("由扫描引擎")) {
+    hb.textContent="激光: 扫描中"; hb.className="badge busy";
+    db.textContent="由引擎管理"; db.className="badge busy";
+    $("laserHint").textContent=l.error;return;
+  }
+  if (!l.ok) {
+    hb.textContent = "激光: 异常"; hb.className = "badge err";
+    db.textContent = "引脚异常"; db.className = "badge err";
+    if (l.error) $("laserHint").textContent = "TTL 异常: " + l.error;
+    return;
+  }
+  const on = Boolean(l.on);
+  hb.textContent = on ? "激光: 亮 (3.3V)" : "激光: 灭 (0V)";
+  hb.className = "badge " + (on ? "ok" : "");
+  db.textContent = on ? "3.3V 高电平 (亮)" : "0V 低电平 (灭)";
+  db.className = "badge " + (on ? "ok" : "");
+}
+
+async function setLaser(on) {
+  $("btnLaserOn").disabled = true;
+  $("btnLaserOff").disabled = true;
+  try {
+    const r = await fetch("/api/laser", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on }),
+    });
+    const d = await r.json();
+    if (!d.ok) { alert("激光 TTL 控制失败: " + (d.error || "未知错误")); return; }
+    renderLaser(d);
+  } finally {
+    pollStatus();
+  }
+}
+
+async function pollMotor() {
+  const r = await fetch("/api/motor/status");
+  const d = await r.json();
+  if (d.busy) { $("motorText").textContent = "电机：任务运行中"; return; }
+  if (!d.ok) { $("motorText").textContent = `电机离线: ${d.error}`; return; }
+  $("motorText").textContent = `电机：${d.pos_deg}° | ${d.voltage_v}V | ${d.temp_mos}/${d.temp_rotor}℃ | ${d.status_zh}`;
+}
+
+async function emergencyStop() {
+  const r = await fetch("/api/motor/stop", { method: "POST" });
+  const d = await r.json();
+  alert(d.ok ? d.message : d.error);
+  pollStatus(); pollMotor();
+}
+
+async function capturePreview() {
+  $("btnPreview").disabled = true;
+  $("previewMeta").textContent = "正在触发双目采图并提取激光线...";
+  try {
+    const r = await fetch("/api/preview", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(readParams()),
+    });
+    const d = await r.json();
+    if (!d.ok) { $("previewMeta").textContent = `预览失败: ${d.error}`; return; }
+    $("previewImg").src = `data:image/jpeg;base64,${d.image_b64}`;
+    $("previewMeta").innerHTML =
+      `尺寸: ${d.resolution || "--"} (极限 ${d.resulting_fps || "--"} FPS) | 收包: L=${d.left_pkts}, R=${d.right_pkts}<br>` +
+      `均值亮度: L=${d.mean_l}, R=${d.mean_r} | 峰值: L=${d.max_l}, R=${d.max_r}<br>` +
+      `<strong>识别到激光点: ${d.laser_points} 个</strong> | Z=${JSON.stringify(d.z_range_m)} m`;
+    if (d.laser) renderLaser(d.laser);
+  } finally {
+    $("btnPreview").disabled = false;
+  }
+}
+
+async function replayV2(){
+  const response=await fetch("/api/v2/replay", {method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({scan_id:$("sourceV2").value,background:$("useBg").checked,zero_dy:$("zeroDy").checked})});
+  const data=await response.json();
+  if(!data.ok) return alert(data.error);
+  lastPhase="preparing"; pollStatus();
+}
+async function startScan() {
+  const r = await fetch("/api/scan/start", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(readParams()),
+  });
+  const d = await r.json();
+  if (!d.ok) { alert("启动失败: " + d.error); return; }
+  currentScanId = d.scan_id;
+  liveScanId = d.scan_id;
+  liveGen = -1;
+  liveCursor = 0;
+  pointCount = 0;
+  hasRawBackup = false;
+  hasMesh = false;
+  hoverPickPt = null;
+  clearMeshBuffers();
+  updateDepthRangeFromBuffer(null, 0);
+  if ($("renderMode")) $("renderMode").value = "points";
+  $("btnExportStl").disabled = true;
+  $("btnExportObj").disabled = true;
+  clearFittedPlane();
+  clearGeometryOverlay();
+  pollStatus();
+}
+
+async function recomputeScan(scanId) {
+  const r = await fetch(`/api/scans/${encodeURIComponent(scanId)}/reconstruct`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(readParams()),
+  });
+  const d = await r.json();
+  if (!d.ok) { alert("重算失败: " + d.error); return; }
+  await loadScans();
+  await loadCloud(scanId);
+}
+
+function resetLoadedCloudUiIfDeleted(deletedIds) {
+  if (!currentScanId || !deletedIds.includes(currentScanId)) return;
+  currentScanId = null;
+  liveScanId = null;
+  liveGen = -1;
+  liveCursor = 0;
+  pointCount = 0;
+  hasRawBackup = false;
+  hasMesh = false;
+  hoverPickPt = null;
+  clearMeshBuffers();
+  updateDepthRangeFromBuffer(null, 0);
+  if ($("renderMode")) $("renderMode").value = "points";
+  $("btnDownload").disabled = true;
+  $("btnExportStl").disabled = true;
+  $("btnExportObj").disabled = true;
+  $("btnRestoreRaw").disabled = true;
+  $("cloudTitle").textContent = "未加载点云";
+  $("cloudStats").textContent = "";
+  clearFittedPlane();
+  clearGeometryOverlay();
+}
+
+async function deleteScan(scanId) {
+  if (!confirm(`确认永久删除历史扫描 ${scanId}（含双目原图与点云）吗？`)) return;
+  const r = await fetch(`/api/scans/${encodeURIComponent(scanId)}`, { method: "DELETE" });
+  const d = await r.json();
+  if (!d.ok) { alert("删除失败: " + d.error); return; }
+  selectedScanIds.delete(scanId);
+  resetLoadedCloudUiIfDeleted([scanId]);
+  await loadScans();
+}
+
+let cachedScans = [];
+const selectedScanIds = new Set();
+let lastCheckedScanIdx = -1;
+let isUiLocked = false;
+
+function updateScanSelectionUi() {
+  const validSet = new Set(cachedScans.map((s) => s.scan_id));
+  for (const id of Array.from(selectedScanIds)) {
+    if (!validSet.has(id)) selectedScanIds.delete(id);
+  }
+  const nSel = selectedScanIds.size;
+  if ($("scanTotalCount")) $("scanTotalCount").textContent = String(cachedScans.length);
+  if ($("selScanCount")) $("selScanCount").textContent = String(nSel);
+  if ($("fuseSelCount")) $("fuseSelCount").textContent = String(nSel);
+  if ($("btnBatchDeleteScans")) $("btnBatchDeleteScans").disabled = isUiLocked || nSel === 0;
+  if ($("btnFuseScans")) $("btnFuseScans").disabled = isUiLocked || nSel < 2;
+  if ($("chkSelectAllScans")) {
+    $("chkSelectAllScans").checked = cachedScans.length > 0 && nSel === cachedScans.length;
+    $("chkSelectAllScans").indeterminate = nSel > 0 && nSel < cachedScans.length;
+  }
+}
+
+function toggleSelectAllScans(checked) {
+  selectedScanIds.clear();
+  if (checked) {
+    for (const s of cachedScans) selectedScanIds.add(s.scan_id);
+  }
+  lastCheckedScanIdx = -1;
+  renderScanList();
+}
+
+function onScanCheckClick(ev, idx, scanId) {
+  const checked = Boolean(ev.target.checked);
+  if (ev.shiftKey && lastCheckedScanIdx >= 0 && lastCheckedScanIdx < cachedScans.length) {
+    const lo = Math.min(lastCheckedScanIdx, idx);
+    const hi = Math.max(lastCheckedScanIdx, idx);
+    for (let k = lo; k <= hi; k++) {
+      if (checked) selectedScanIds.add(cachedScans[k].scan_id);
+      else selectedScanIds.delete(cachedScans[k].scan_id);
+    }
+    lastCheckedScanIdx = idx;
+    renderScanList();
+  } else {
+    if (checked) selectedScanIds.add(scanId);
+    else selectedScanIds.delete(scanId);
+    lastCheckedScanIdx = idx;
+    updateScanSelectionUi();
+  }
+}
+
+async function batchDeleteScans() {
+  const ids = Array.from(selectedScanIds);
+  if (!ids.length) return;
+  if (!confirm(`确认永久批量删除选中的 ${ids.length} 条扫描记录（含双目原图与点云）吗？此操作不可恢复！`)) return;
+  $("btnBatchDeleteScans").disabled = true;
+  try {
+    const r = await fetch("/api/scans/batch_delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scan_ids: ids }),
+    });
+    const d = await r.json();
+    if (!d.ok) { alert("批量删除失败: " + d.error); return; }
+    for (const id of d.deleted || ids) selectedScanIds.delete(id);
+    resetLoadedCloudUiIfDeleted(d.deleted || ids);
+    await loadScans();
+  } finally {
+    updateScanSelectionUi();
+  }
+}
+
+async function fuseSelectedScans() {
+  const orderedIds = cachedScans
+    .map((s) => s.scan_id)
+    .filter((id) => selectedScanIds.has(id));
+  if (orderedIds.length < 2) {
+    alert("请至少勾选 2 组扫描记录后再执行多视角融合");
+    return;
+  }
+  const refId = (currentScanId && selectedScanIds.has(currentScanId)) ? currentScanId : orderedIds[0];
+  const fvox = parseFloat($("fuse_voxel_mm") ? $("fuse_voxel_mm").value : "2.0");
+  const body = {
+    scan_ids: orderedIds,
+    ref_scan_id: refId,
+    fusion_voxel_mm: Number.isFinite(fvox) ? Math.max(0.0, fvox) : 2.0,
+    pre_ror: Boolean($("fuse_pre_ror") ? $("fuse_pre_ror").checked : true),
+  };
+  if ($("btnFuseScans")) $("btnFuseScans").disabled = true;
+  if ($("btnBatchDeleteScans")) $("btnBatchDeleteScans").disabled = true;
+  if ($("fuseMsg")) $("fuseMsg").textContent = `正在执行 ${orderedIds.length} 视角 C++ FPFH + Point-to-Plane ICP 自动配准融合...`;
+  try {
+    const r = await fetch("/api/scans/fuse", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const d = await r.json();
+    if (!d.ok) {
+      if ($("fuseMsg")) $("fuseMsg").textContent = "融合失败: " + d.error;
+      return;
+    }
+    const rep = d.report;
+    if ($("fuseMsg")) {
+      $("fuseMsg").textContent =
+        `融合完成 → ${d.scan_id} | ${rep.input_points_total.toLocaleString()} → ${rep.fused_points.toLocaleString()} 点 | ` +
+        `最低重叠 ${(rep.min_fitness * 100).toFixed(1)}% · 平均 RMSE ${rep.mean_rmse_mm} mm (${rep.elapsed_s}s)`;
+    }
+    selectedScanIds.clear();
+    await loadScans();
+    await loadCloud(d.scan_id, false);
+  } finally {
+    updateScanSelectionUi();
+  }
+}
+
+async function loadScans() {
+  const r = await fetch("/api/scans");
+  const d = await r.json();
+  if (d.ok) { cachedScans = d.scans; renderScanList(); }
+}
+
+function renderScanList() {
+  const el = $("scanList");
+  el.innerHTML = "";
+  updateScanSelectionUi();
+  if (!cachedScans.length) { el.innerHTML = `<div class="mono">暂无历史扫描记录</div>`; return; }
+  for (let i = 0; i < cachedScans.length; i++) {
+    const s = cachedScans[i];
+    const pts = s.summary ? s.summary.final_points : "?";
+    const integ = s.summary && s.summary.integrity ? s.summary.integrity : null;
+    const tag = integ
+      ? (integ.ok
+          ? `<span class="badge ok" style="padding:1px 6px;font-size:11px;">已处理</span>`
+          : `<span class="badge err" style="padding:1px 6px;font-size:11px;">缺帧</span>`)
+      : "";
+    const postTag = s.has_raw_backup
+      ? `<span class="badge busy" style="padding:1px 6px;font-size:11px;">已后处理</span>`
+      : "";
+    const meshTag = s.has_mesh
+      ? `<span class="badge ok" style="padding:1px 6px;font-size:11px;">实体网</span>`
+      : "";
+    const fusedTag = (s.summary && s.summary.fused)
+      ? `<span class="badge busy" style="padding:1px 6px;font-size:11px;">多视角融合</span>`
+      : "";
+    const dyTag = (s.summary && typeof s.summary.epipolar_dy_full_px === "number" && s.summary.epipolar_dy_verified)
+      ? `<span class="badge ok" style="padding:1px 6px;font-size:11px;">dy${s.summary.epipolar_dy_full_px >= 0 ? "+" : ""}${Number(s.summary.epipolar_dy_full_px).toFixed(1)}px</span>`
+      : "";
+    const hv = s.summary && s.summary.hole_verification;
+    const holeTag = (hv && hv.found)
+      ? `<span class="badge ${hv.pass === false ? "err" : "ok"}" style="padding:1px 6px;font-size:11px;">Ø${Number(hv.stacked_diameter_mm).toFixed(1)}mm(${hv.hole_count}孔)</span>`
+      : "";
+    const isChecked = selectedScanIds.has(s.scan_id);
+    const div = document.createElement("div");
+    div.className = "scan-item" + (s.scan_id === currentScanId ? " active" : "");
+    div.innerHTML = `
+      <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+        <input type="checkbox" ${isChecked ? "checked" : ""} style="width:auto;margin:0;flex-shrink:0;cursor:pointer;" onclick="onScanCheckClick(event, ${i}, '${s.scan_id}')" title="勾选后可批量删除或融合（支持 Shift 连选）" />
+        <div style="min-width:0;">
+          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;"><strong>${s.scan_id}</strong>${tag}${dyTag}${holeTag}${fusedTag}${postTag}${meshTag}</div>
+          <div class="mono">${s.summary?.source_id?.slice(-6) || ""} ${s.summary?.background === "temporal_median"?"扣背景":""} · ${s.pairs}组 | ${pts}点 ${s.summary?.quality?.flags?.length?" · 需复核":""}</div>
+        </div>
+      </div>
+      <div style="display:flex;gap:4px;flex-shrink:0;">
+        ${s.has_ply ? `<button class="btn-primary btn-sm" onclick="loadCloud('${s.scan_id}')">查看</button>` : ""}
+
+        <button class="btn-red btn-sm" onclick="deleteScan('${s.scan_id}')">删除</button>
+      </div>`;
+    el.appendChild(div);
+  }
+}
+
+function renderIntegrityBanner(integ) {
+  const box = $("integrityBanner");
+  if (!integ) {
+    box.style.display = "none";
+    return;
+  }
+  box.style.display = "block";
+  if (integ.ok) {
+    box.style.background = "rgba(46,160,67,0.16)";
+    box.style.border = "1px solid #2ea043";
+    box.style.color = "#7ee787";
+    box.textContent = `✓ 双目任务已核对 ${integ.pairs_saved}/${integ.triggers_fired} 对 · 几何质量单独判定`;
+  } else {
+    box.style.background = "rgba(218,54,51,0.18)";
+    box.style.border = "1px solid #da3633";
+    box.style.color = "#ffb4ae";
+    box.textContent = `⚠ 完整性告警：触发 ${integ.triggers_fired} | 保存 ${integ.pairs_saved} | 左完整=${integ.left_complete} 右完整=${integ.right_complete} | 丢包/堆积=${integ.incomplete_frames + integ.dropped_stale} | 重同步=${integ.resync_count}`;
+  }
+}
+
+let lastPhase = "idle";
+let pollTimer = null;
+let statusInFlight = false;
+
+function schedulePoll(ms) {
+  if (pollTimer) clearTimeout(pollTimer);
+  pollTimer = setTimeout(pollStatus, ms);
+}
+
+async function pollStatus() {
+  if (statusInFlight) return;
+  statusInFlight = true;
+  let nextMs = 800;
+  try {
+    const r = await fetch("/api/status");
+    const s = await r.json();
+    $("calibBadge").textContent = s.calib_ready ? "标定文件已就绪" : "缺少 stereo_calib.npz";
+    $("calibBadge").className = "badge " + (s.calib_ready ? "ok" : "err");
+
+    const locked = Boolean(s.busy || s.calib_active);
+    isUiLocked = locked;
+    const phaseNames={idle:"就绪",done:"完成",preparing:"准备中",reconstructing:"重建中",scanning:"扫描中",stopping:"正在停止",cancelled:"已取消",error:"异常"};
+    const st = $("statusBadge");
+    st.textContent = s.calib_active ? "calibrating" : (phaseNames[s.phase]||s.phase);
+    st.className = "badge " + (locked ? "busy" : (s.phase === "error" ? "err" : "ok"));
+
+    $("progBar").style.width = `${s.progress_pct || 0}%`;
+    $("scanMsg").textContent = `${s.message} | ${s.live_enabled?"触发":"读取"} ${s.triggers_fired} · 处理 ${s.pairs_saved}` +
+      (s.motor_deg !== null ? ` 电机=${s.motor_deg}°` : "");
+    renderIntegrityBanner(s.last_integrity);
+    $("hwCamera").hidden=$("hwMotor").hidden=!s.live_enabled;
+    const hwLocked = locked || !s.live_enabled;
+    $("btnScan").disabled = hwLocked;
+    $("btnScan").title=s.live_enabled?"点击开始单程扫描":"当前服务仅允许历史回放";
+    $("engineMode").textContent=s.phase==="error" && !s.active_scan_id?"连接异常":s.live_enabled?"设备模式":"离线模式";
+    $("runReplay").disabled=(s.phase==="error" && !s.active_scan_id)||locked || !$("sourceV2").value;
+    $("v2Info").textContent=s.quality?.flags?.length?"需复核 · "+s.quality.flags.join(" / "):
+      (s.busy?"缓冲峰值 "+(s.queue_peak||0)+" / 16":"只读原图，结果另存。回放采用历史参数。");
+    $("btnPreview").disabled = hwLocked;
+    $("btnMarkLeft").disabled = hwLocked;
+    $("btnMarkRight").disabled = hwLocked;
+    $("btnClearLimit").disabled = hwLocked;
+    $("btnLaserOn").disabled = hwLocked;
+    $("btnLaserOff").disabled = hwLocked;
+    if ($("btnPollMotor")) $("btnPollMotor").disabled = hwLocked;
+    $("btnRunPost").disabled = locked;
+    if ($("btnVerifyHoles")) $("btnVerifyHoles").disabled = locked;
+    $("btnRestoreRaw").disabled = locked || !hasRawBackup;
+    $("btnRunUpsample").disabled = locked;
+    $("btnRunMesh").disabled = locked;
+    $("btnExportStl").disabled = locked || !hasMesh;
+    $("btnExportObj").disabled = locked || !hasMesh;
+    const npuReady = Boolean(s.npu_available);
+    const srEl = $("sr_method");
+    const npuOpt = srEl ? srEl.querySelector('option[value="npu"]') : null;
+    if (npuOpt) npuOpt.disabled = !npuReady;
+    if (srEl && !npuReady && srEl.value === "npu") srEl.value = "rimls";
+    if ($("npuBadge")) {
+      $("npuBadge").textContent = npuReady ? "RK3588 NPU INT8 就绪" : "NPU 未就绪";
+      $("npuBadge").className = "badge " + (npuReady ? "ok" : "busy");
+    }
+    updateScanSelectionUi();
+    if (s.limits) {
+      renderLimits(s.limits);
+    }
+    if (s.laser) {
+      renderLaser(s.laser);
+    }
+
+    if (s.active_scan_id && (s.phase === "scanning" || s.phase === "reconstructing")) {
+      currentScanId = s.active_scan_id;
+      pollLiveCloud(s.active_scan_id);
+      nextMs = 300;
+    } else if (lastPhase !== "done" && s.phase === "done" && s.active_scan_id) {
+      const keepView = false;
+      try {
+        const sr = await fetch("/api/v2/sources").then(r=>r.json());
+        if (sr.ok) {
+          const prev = $("sourceV2").value;
+          $("sourceV2").innerHTML = "";
+          for (const id of sr.ids) $("sourceV2").add(new Option(id, id));
+          if (prev) $("sourceV2").value = prev;
+        }
+      } catch (e) {}
+      await loadScans();
+      loadCloud(s.active_scan_id, keepView);
+    }
+    lastPhase = s.phase;
+  } catch (e) {
+  } finally {
+    statusInFlight = false;
+    schedulePoll(nextMs);
+  }
+}
+
+const nativeFetch=window.fetch.bind(window);
+window.fetch=(url,options={})=>{
+  if (typeof url==="string" && url.startsWith("/api/")) {
+    options={...options,headers:{...options.headers,"X-Scanner":"v2"}};
+  }
+  return nativeFetch(url,options);
+};
+fetch("/api/v2/sources").then(r=>r.json()).then(data=>{
+  for(const id of data.ids) $("sourceV2").add(new Option(id,id));
+}).catch(()=>{$("v2Info").textContent="历史目录不可用";});
+loadPrefs();
+for(const key of ["btnScan","btnPreview","btnMarkLeft","btnMarkRight","btnClearLimit","btnLaserOn","btnLaserOff"]) {
+  $(key).disabled=true;
+}
+
+for (const id of PREF_IDS) {
+  const el = $(id);
+  if (el) {
+    el.addEventListener("change", savePrefs);
+    el.addEventListener("input", savePrefs);
+  }
+}
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Shift") {
+    lastHoverShift = true;
+    canvas.style.cursor = "crosshair";
+  }
+});
+window.addEventListener("keyup", (e) => {
+  if (e.key === "Shift") {
+    lastHoverShift = false;
+    canvas.style.cursor = ($("pickMode").value === "orbit") ? "grab" : "crosshair";
+    if ($("pickMode").value === "orbit" && hoverPickPt) drawCloud();
+  }
+});
+initWebGL();
+renderDepthLegend(null);
+onCameraModeChange();
+onCenterModeChange();
+pollStatus();
+pollMotor();
+loadScans();
+</script>
+</body>
+</html>

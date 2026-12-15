@@ -1,0 +1,37 @@
+# Device-specific state and captures
+/run/
+/sessions/
+/results/
+/scans/
+/calib_result/
+/models/
+/stereo_calib.*
+/motor_limits.json*
+/device.lock
+*.npz
+*.ply
+*.log
+*.tmp
+*.bak
+
+# Credentials and local configuration
+.env
+.env.*
+*.env
+*.key
+*.pem
+*.p12
+*.bundle
+
+# Native build and Python environment
+*.o
+*.d
+*.so
+/stereo-engine
+/motion-test
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.DS_Store

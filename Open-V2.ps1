@@ -1,0 +1,5 @@
+$ErrorActionPreference = 'Stop'
+$remote = 'pi@192.168.20.200'
+Write-Host 'Direct LAN: http://192.168.20.200:8080  (or :8082, no login required)'
+Write-Host 'SSH Tunnel: http://127.0.0.1:8082   (Ctrl+C to disconnect)'
+ssh.exe -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=accept-new -L 127.0.0.1:8082:127.0.0.1:8082 $remote 'systemctl is-active --quiet stereo-v2-web.service && systemctl is-active --quiet stereo-v2-engine.service && echo Ready && exec sleep infinity'

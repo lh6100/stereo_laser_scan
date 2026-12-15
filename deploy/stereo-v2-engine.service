@@ -1,0 +1,20 @@
+[Unit]
+Description=NanoPi V2 live stereo scan engine
+Conflicts=stereo-laser-web.service dm-socketcan-web.service
+After=stereo-laser-web.service gpio128-trigger.service
+Requires=gpio128-trigger.service
+
+[Service]
+User=pi
+Group=pi
+SupplementaryGroups=dialout
+WorkingDirectory=/home/pi/stereo_laser_scan_v2
+Environment=PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 PYTHONPATH=/home/pi/dm-j4310-socketcan
+UMask=0077
+ExecStartPre=/usr/bin/mkdir -p -m 700 /home/pi/stereo_laser_scan_v2/run
+ExecStart=/home/pi/stereo_laser_scan_v2/stereo-engine /home/pi/stereo_laser_scan_v2/run/engine.sock /home/pi/dm-socketcan-migration/.venv/bin/python --live
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+KillMode=mixed
+NoNewPrivileges=true

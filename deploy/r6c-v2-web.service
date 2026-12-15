@@ -1,0 +1,13 @@
+[Unit]
+Description=R6C V2 management plane on loopback
+Wants=r6c-v2-engine.service
+After=r6c-v2-engine.service
+
+[Service]
+WorkingDirectory=/home/pi/stereo_laser_scan_v2
+Environment=PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 STEREO_PORT=8082
+UMask=0077
+ExecStart=/home/pi/dm-socketcan-migration/.venv/bin/python -B web_v2.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true

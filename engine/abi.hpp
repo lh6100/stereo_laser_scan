@@ -1,0 +1,69 @@
+#pragma once
+#include <cstdint>
+extern "C" {
+struct GigeFrameMeta {
+    std::uint64_t block_id;
+    std::uint64_t timestamp_ns;
+    double received_monotonic;
+    std::uint32_t width;
+    std::uint32_t height;
+    std::uint32_t received_packets;
+    std::uint32_t expected_packets;
+    std::uint32_t complete;
+};
+
+struct ReconConfigC {
+    float min_intensity;
+    float min_contrast;
+    int32_t centroid_radius;
+    int32_t max_candidates_per_row;
+    float intensity_ratio_min;
+    float disp_min;
+    float disp_max;
+    float jump_tol;
+    float max_slope;
+    int32_t min_segment_points;
+    float z_min_m;
+    float z_max_m;
+    float k1d[5];
+};
+
+struct ReconResultC {
+    float* xyz;        // length = 3 * count
+    float* intensity;  // length = count
+    int32_t count;
+};
+
+struct ReconBatchItemC {
+    const uint8_t* raw_l;
+    const uint8_t* raw_r;
+    int32_t raw_lw;
+    int32_t raw_lh;
+    int32_t raw_l_stride;
+    int32_t raw_rw;
+    int32_t raw_rh;
+    int32_t raw_r_stride;
+};
+
+int32_t stereo_recon_pair(
+    void* ws_handle,
+    const ReconBatchItemC* item,
+    const int16_t* map_l1,
+    const uint16_t* map_l2,
+    const int16_t* map_r1,
+    const uint16_t* map_r2,
+    const uint8_t* valid_l,
+    const uint8_t* valid_r,
+    int32_t rect_w,
+    int32_t rect_h,
+    const double* q_mat16,
+    const ReconConfigC* cfg,
+    ReconResultC* out,
+    int32_t pin_big_cores
+);
+void* stereo_recon_ws_create(int32_t,int32_t);
+void stereo_recon_ws_destroy(void*);
+void stereo_recon_free_results(ReconResultC*,int32_t);
+int gige_rx_pop(void*,GigeFrameMeta*,uint8_t*,int,int);
+void gige_rx_get_stats(void*,uint64_t*,uint64_t*,uint64_t*);
+}

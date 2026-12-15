@@ -1,0 +1,638 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>双目相机在线自动标定 - NanoPi-R6C</title>
+<style>
+  :root {
+    --bg: #0f141c;
+    --panel: #171e29;
+    --border: #283244;
+    --text: #e6edf3;
+    --muted: #8b98ab;
+    --accent: #2f81f7;
+    --green: #2ea043;
+    --red: #da3633;
+    --amber: #d29922;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; overflow: hidden;
+  }
+  header {
+    display: flex; align-items: center; justify-content: space-between; padding: 10px 16px;
+    background: var(--panel); border-bottom: 1px solid var(--border); gap: 10px;
+  }
+  header h1 { margin: 0; font-size: 16px; font-weight: 600; }
+  .badge { padding: 3px 9px; border-radius: 99px; font-size: 12px; background: #212b3b; color: var(--muted); }
+  .badge.ok { background: rgba(46,160,67,0.2); color: #56d364; }
+  .badge.busy { background: rgba(47,129,247,0.2); color: #79c0ff; }
+  .badge.warn { background: rgba(210,153,34,0.24); color: #e3b341; }
+  .badge.err { background: rgba(218,54,51,0.25); color: #ff7b72; }
+
+  .main { display: flex; flex: 1; min-height: 0; }
+  .sidebar {
+    width: 410px; min-width: 340px; overflow-y: auto; padding: 12px; border-right: 1px solid var(--border);
+    background: #131922; display: flex; flex-direction: column; gap: 10px;
+  }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+  }
+  .card h2 { margin: 0 0 8px 0; font-size: 13px; color: #9ecbff; letter-spacing: 0.4px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+  .btn-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  button, .nav-btn {
+    border: none; border-radius: 6px; padding: 7px 11px; font-size: 13px; font-weight: 500;
+    cursor: pointer; color: #fff; background: #2b3648; transition: opacity 0.15s;
+    text-decoration: none; display: inline-flex; align-items: center; justify-content: center;
+  }
+  button:hover, .nav-btn:hover { opacity: 0.88; }
+  button:disabled { opacity: 0.42; cursor: not-allowed; }
+  .btn-primary { background: var(--accent); }
+  .btn-green { background: var(--green); }
+  .btn-amber { background: #9e6a03; }
+  .btn-red { background: var(--red); font-weight: 700; }
+  .btn-sm { padding: 4px 8px; font-size: 12px; }
+  .nav-btn { background: #1f334d; border: 1px solid #30507a; font-size: 12px; padding: 5px 10px; }
+
+  .progress-wrap { background: #0d1219; border-radius: 6px; height: 9px; overflow: hidden; margin-top: 8px; border: 1px solid var(--border); }
+  .progress-bar { height: 100%; width: 0%; background: var(--green); transition: width 0.25s; }
+  .mono { font-family: Consolas, monospace; font-size: 12px; color: var(--muted); line-height: 1.5; }
+  .guidance-box {
+    margin-top: 8px; padding: 7px 9px; border-radius: 6px; background: #0d1219;
+    border: 1px solid var(--border); font-size: 12px; color: #79c0ff; line-height: 1.45;
+  }
+  .param-row { margin-top: 8px; }
+  .param-head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted); margin-bottom: 3px; }
+  .param-head strong { color: var(--text); font-family: Consolas, monospace; }
+  input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+  .chk-row { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 8px; font-size: 12px; color: var(--text); }
+  .chk-row label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+
+  .cov-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin-bottom: 8px; }
+  .cov-cell {
+    background: #0d1219; border: 1px solid var(--border); border-radius: 5px;
+    padding: 5px 6px; text-align: center; font-size: 11px; color: var(--muted);
+  }
+  .cov-cell.done { border-color: #2ea043; background: rgba(46,160,67,0.16); color: #7ee787; }
+  .cov-cell.need { border-color: #9e6a03; background: rgba(210,153,34,0.10); color: #e3b341; }
+
+  .viewer-area { flex: 1; display: flex; flex-direction: column; min-width: 0; background: #090d12; }
+  .toolbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap;
+  }
+  .tab-row { display: flex; gap: 8px; align-items: center; }
+  .tab-btn { background: #212b3b; color: var(--muted); padding: 5px 12px; font-size: 12px; }
+  .tab-btn.active { background: var(--accent); color: #fff; }
+  .stage {
+    flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 12px; overflow: auto; position: relative;
+  }
+  .stage img {
+    max-width: 100%; max-height: 100%; border: 1px solid var(--border); border-radius: 6px;
+    background: #05070a; object-fit: contain;
+  }
+  .placeholder {
+    border: 1px dashed var(--border); border-radius: 10px; padding: 36px 28px; max-width: 560px;
+    text-align: center; color: var(--muted); line-height: 1.7; background: rgba(23,30,41,0.6);
+  }
+  .result-banner {
+    width: 100%; max-width: 1280px; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 8px; padding: 10px 14px; margin-bottom: 10px;
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+  }
+  .metric-chips { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--text); font-family: Consolas, monospace; }
+  .metric-chips span b { color: #79c0ff; }
+</style>
+</head>
+<body>
+<header>
+  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+    <h1>双目相机在线自动标定</h1>
+    <span class="badge">11×8 ChArUco · 24/18 mm</span>
+    <span id="phaseBadge" class="badge">待机</span>
+    <span id="countBadge" class="badge">0 / 25 组</span>
+    <span id="laserWarn" class="badge warn" style="display:none;">激光器当前开启中</span>
+  </div>
+  <div style="display:flex;align-items:center;gap:8px;">
+    <a href="/" class="nav-btn">← 返回三维扫描</a>
+    <button class="btn-red btn-sm" onclick="emergencyStop()">急停</button>
+  </div>
+</header>
+
+<div class="main">
+  <aside class="sidebar">
+    <div class="card">
+      <h2>1. 标定采集流程</h2>
+      <div class="btn-row" style="margin-top:0;">
+        <button class="btn-green" id="btnStart" onclick="startCalib()">开启双目预览</button>
+        <button id="btnStop" onclick="stopCalib()">停止释放相机</button>
+        <button class="btn-amber btn-sm" id="btnAutoCap" onclick="toggleAutoCapture()">暂停自动采集</button>
+      </div>
+      <div class="btn-row">
+        <button class="btn-primary btn-sm" id="btnManual" onclick="calibAction('capture')">手动采图</button>
+        <button class="btn-sm" id="btnUndo" onclick="calibAction('undo')">撤销上一张</button>
+        <button class="btn-sm" id="btnReset" onclick="resetSamples()">清空重采</button>
+        <button class="btn-primary" id="btnCompute" onclick="calibAction('compute')">计算双目标定</button>
+      </div>
+      <div class="progress-wrap"><div id="progBar" class="progress-bar"></div></div>
+      <div id="statusMsg" class="guidance-box">待机：点击“开启双目预览”开始采集标定板</div>
+      <div id="guidanceHint" class="mono" style="margin-top:5px;">目标 ≥10 组（推荐 20–25 组覆盖全视野与远近倾角）</div>
+    </div>
+
+    <div class="card">
+      <h2>2. 相机曝光 / 增益与对焦辅助</h2>
+      <div class="param-row" style="margin-top:0;">
+        <div class="param-head">
+          <span>曝光时间 (us，最大 1,000,000)</span>
+          <span style="display:inline-flex;align-items:center;gap:4px;">
+            <input id="expInput" type="number" min="45" max="1000000" step="1000" value="30000"
+              style="width:94px;background:#0d1219;border:1px solid var(--border);color:var(--text);padding:2px 6px;border-radius:4px;font-size:12px;font-family:Consolas,monospace;"
+              onchange="onInputExposure(this.value)" onkeydown="if(event.key==='Enter'){onInputExposure(this.value);}" />
+            <strong id="expVal">30 ms</strong>
+          </span>
+        </div>
+        <input id="expSlider" type="range" min="100" max="300000" step="500" value="30000" oninput="onSliderExposure(this.value)" />
+        <div class="btn-row" style="margin-top:4px;">
+          <button class="btn-sm" onclick="stepExp(-20000)">-20ms</button>
+          <button class="btn-sm" onclick="stepExp(-5000)">-5ms</button>
+          <button class="btn-sm" onclick="stepExp(5000)">+5ms</button>
+          <button class="btn-sm" onclick="stepExp(20000)">+20ms</button>
+          <button class="btn-sm" onclick="stepExp(50000)">+50ms</button>
+          <button class="btn-sm" onclick="setExpPreset(15000)">15ms</button>
+          <button class="btn-sm" onclick="setExpPreset(40000)">40ms</button>
+          <button class="btn-sm" onclick="setExpPreset(80000)">80ms</button>
+          <button class="btn-sm" onclick="setExpPreset(150000)">150ms</button>
+          <button class="btn-sm" onclick="setExpPreset(300000)">300ms</button>
+        </div>
+      </div>
+
+      <div class="param-row">
+        <div class="param-head"><span>左相机增益 (dB)</span><strong id="gainLVal">0.0 dB</strong></div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button class="btn-sm" onclick="stepGain('left', -1)">-1</button>
+          <input id="gainLSlider" type="range" min="0" max="12.7" step="0.1" value="0" oninput="onSliderGain('left', this.value)" />
+          <button class="btn-sm" onclick="stepGain('left', 1)">+1</button>
+        </div>
+      </div>
+
+      <div class="param-row">
+        <div class="param-head"><span>右相机增益 (dB)</span><strong id="gainRVal">0.0 dB</strong></div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button class="btn-sm" onclick="stepGain('right', -1)">-1</button>
+          <input id="gainRSlider" type="range" min="0" max="12.7" step="0.1" value="0" oninput="onSliderGain('right', this.value)" />
+          <button class="btn-sm" onclick="stepGain('right', 1)">+1</button>
+        </div>
+      </div>
+
+      <div class="chk-row">
+        <label><input type="checkbox" id="chkLinkGain" checked onchange="toggleLinkGain()" /> 左右增益同步锁定</label>
+        <label><input type="checkbox" id="chkFocusAid" checked onchange="toggleFocusAid()" /> 中心清晰度与过曝红标</label>
+        <label><input type="checkbox" id="chkBeep" checked /> 采集提示音</label>
+      </div>
+      <div class="btn-row">
+        <button class="btn-primary btn-sm" onclick="paramOp('auto_balance')">自动均衡亮度</button>
+        <button class="btn-sm" onclick="paramOp('reset')">恢复默认 (30ms / 0dB)</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>3. 视野九宫格覆盖与实时遥测</h2>
+      <div id="covGrid" class="cov-grid"></div>
+      <div id="telemetryText" class="mono">等待开启相机...</div>
+    </div>
+  </aside>
+
+  <section class="viewer-area">
+    <div class="toolbar">
+      <div class="tab-row">
+        <button id="tabLive" class="tab-btn active" onclick="setViewMode('live')">双目实时检测画面</button>
+        <button id="tabRect" class="tab-btn" onclick="setViewMode('rect')" disabled>极线校正验证结果</button>
+      </div>
+      <div id="packetInfo" class="mono">GigE 帧率: -- | 收包 L:-- R:--</div>
+    </div>
+
+    <div class="stage" id="liveStage">
+      <div id="livePlaceholder" class="placeholder">
+        <h3 style="margin:0 0 8px 0;color:#e6edf3;">准备进行远程双目相机标定</h3>
+        <div>1. 确保标定板在双相机视野内且线激光已关闭（避免强光条干扰角点）。</div>
+        <div>2. 点击左侧 <b>开启双目预览</b>，按环境亮度调节曝光（暗场景可调至 40ms–200ms 或点击「自动均衡亮度」）与镜头焦距（绿色中心框清晰度最大化且无过曝红区）。</div>
+        <div>3. 标定始终采用全分辨率 <code>2448×2048</code>；标定完成后，扫描页切换到 <code>2×2 Binning (1224×1024)</code> 会自动折算内参，不会影响标定精度。</div>
+        <div>4. 手持标定板按九宫格提示移动并在每个位姿停稳 ~0.5s，采够 ≥10 组（推荐 20–25 组）后点击 <b>计算双目标定</b> 并一键应用。</div>
+      </div>
+      <img id="liveImg" style="display:none;" alt="双目实时标定预览" />
+    </div>
+
+    <div class="stage" id="rectStage" style="display:none;">
+      <div class="result-banner">
+        <div id="resultMetrics" class="metric-chips">等待计算...</div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span id="appliedBadge" class="badge">未应用到扫描系统</span>
+          <button id="btnApply" class="btn-green" onclick="applyCalib()">一键应用到扫描系统</button>
+        </div>
+      </div>
+      <img id="rectImg" alt="极线校正结果预览" />
+    </div>
+  </section>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+
+const ZONE_META = [
+  ["0,0", "左上"], ["1,0", "正上"], ["2,0", "右上"],
+  ["0,1", "左侧"], ["1,1", "正中"], ["2,1", "右侧"],
+  ["0,2", "左下"], ["1,2", "正下"], ["2,2", "右下"],
+];
+
+let latestState = null;
+let lastFrameSeq = -1;
+let lastCaptureSeq = null;
+let viewMode = "live";
+let autoShownResult = false;
+let audioCtx = null;
+let paramTimer = null;
+let pendingParams = {};
+
+function playBeep() {
+  if (!$("chkBeep").checked) return;
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    if (!audioCtx) audioCtx = new Ctx();
+    if (audioCtx.state === "suspended") audioCtx.resume();
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = "sine";
+    osc.frequency.value = 1280;
+    gain.gain.setValueAtTime(0.14, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.13);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start();
+    osc.stop(audioCtx.currentTime + 0.14);
+  } catch (e) {}
+}
+
+async function postJson(url, body) {
+  const r = await fetch(url, {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(body || {}),
+  });
+  const data = await r.json();
+  if (!r.ok || data.ok === false) {
+    throw new Error(data.error || `HTTP ${r.status}`);
+  }
+  return data;
+}
+
+function setViewMode(mode) {
+  viewMode = mode;
+  $("tabLive").className = "tab-btn" + (mode === "live" ? " active" : "");
+  $("tabRect").className = "tab-btn" + (mode === "rect" ? " active" : "");
+  $("liveStage").style.display = mode === "live" ? "flex" : "none";
+  $("rectStage").style.display = mode === "rect" ? "flex" : "none";
+}
+
+function renderGrid(gridCounts) {
+  const wrap = $("covGrid");
+  wrap.innerHTML = "";
+  for (const [key, label] of ZONE_META) {
+    const n = (gridCounts && gridCounts[key]) || 0;
+    const div = document.createElement("div");
+    div.className = "cov-cell " + (n >= 1 ? "done" : "need");
+    div.textContent = `${label}: ${n}`;
+    wrap.appendChild(div);
+  }
+}
+
+function renderState(s) {
+  latestState = s;
+
+  if (lastCaptureSeq === null) {
+    lastCaptureSeq = s.capture_seq || 0;
+  } else if ((s.capture_seq || 0) > lastCaptureSeq) {
+    lastCaptureSeq = s.capture_seq;
+    playBeep();
+  }
+
+  const badge = $("phaseBadge");
+  const phaseMap = {
+    idle: ["待机", ""],
+    starting: ["启动相机中", "busy"],
+    running: ["预览采集中", "ok"],
+    computing: ["标定计算中", "busy"],
+    done: ["标定完成", "ok"],
+    error: ["异常", "err"],
+  };
+  const [ptext, pcls] = phaseMap[s.phase] || [s.phase, ""];
+  badge.textContent = s.busy_external && !s.running ? "扫描占用中" : ptext;
+  badge.className = "badge " + (s.busy_external && !s.running ? "warn" : pcls);
+
+  $("countBadge").textContent = `${s.count} / ${s.target_pairs} 组`;
+  $("laserWarn").style.display = s.laser_on ? "inline-block" : "none";
+
+  const pct = Math.min(100, Math.round((s.count / Math.max(1, s.target_pairs)) * 100));
+  $("progBar").style.width = `${pct}%`;
+  $("statusMsg").textContent = s.error ? `错误: ${s.error}` : (s.message || "");
+  $("guidanceHint").textContent = s.guidance || "";
+
+  $("btnStart").disabled = s.running || s.computing || s.busy_external;
+  $("btnStop").disabled = !s.running;
+  $("btnManual").disabled = !s.running || s.computing;
+  $("btnUndo").disabled = s.computing || s.count === 0;
+  $("btnReset").disabled = s.computing || s.count === 0;
+  $("btnCompute").disabled = s.computing || s.count < s.min_pairs;
+
+  $("btnAutoCap").textContent = s.auto_capture ? "暂停自动采集" : "恢复自动采集";
+  $("btnAutoCap").className = (s.auto_capture ? "btn-amber" : "btn-green") + " btn-sm";
+
+  // Avoid overwriting sliders mid-drag unless idle/changed server-side cleanly
+  if (document.activeElement !== $("expSlider")) {
+    $("expSlider").value = Math.min(300000, s.exposure_us);
+  }
+  if (document.activeElement !== $("expInput")) {
+    $("expInput").value = s.exposure_us;
+  }
+  $("expVal").textContent = `${(s.exposure_us / 1000).toFixed(1)} ms`;
+  if (document.activeElement !== $("gainLSlider")) {
+    $("gainLSlider").value = s.gain_db_left;
+  }
+  $("gainLVal").textContent = `${Number(s.gain_db_left).toFixed(1)} dB`;
+  if (document.activeElement !== $("gainRSlider")) {
+    $("gainRSlider").value = s.gain_db_right;
+  }
+  $("gainRVal").textContent = `${Number(s.gain_db_right).toFixed(1)} dB`;
+  $("chkLinkGain").checked = Boolean(s.link_gain);
+  $("chkFocusAid").checked = Boolean(s.focus_aid);
+
+  renderGrid(s.grid_counts);
+
+  const t = s.telemetry || {};
+  $("telemetryText").innerHTML =
+    `亮度 L/R: ${t.mean_l ?? 0} / ${t.mean_r ?? 0} | 过曝 L/R: ${t.clip_l ?? 0}% / ${t.clip_r ?? 0}%<br>` +
+    `清晰度(中心) L/R: ${t.focus_l ?? 0} / ${t.focus_r ?? 0}<br>` +
+    `角点 L/R/公共: ${t.corners_l ?? 0} / ${t.corners_r ?? 0} / ${t.corners_common ?? 0}<br>` +
+    `晃动=${t.motion_px ?? 0} px | 锁定=${t.steady_streak ?? 0}/2`;
+
+  $("packetInfo").textContent = `帧率: ${t.fps ?? 0} FPS | 收包 L:${t.left_pkts ?? "--"} R:${t.right_pkts ?? "--"}`;
+
+  if (s.preview_b64) {
+    lastFrameSeq = s.frame_seq;
+    $("liveImg").src = "data:image/jpeg;base64," + s.preview_b64;
+    $("liveImg").style.display = "block";
+    $("livePlaceholder").style.display = "none";
+  } else if (!s.running && !s.preview_b64 && lastFrameSeq < 0) {
+    $("liveImg").style.display = "none";
+    $("livePlaceholder").style.display = "block";
+  }
+
+  if (s.result) {
+    $("tabRect").disabled = false;
+    const r = s.result;
+    const euler = (r.relative_euler_deg || []).join(", ");
+    $("resultMetrics").innerHTML =
+      `<span>有效: <b>${r.pairs_used} 组</b> (剔除 ${r.dropped_pairs ? r.dropped_pairs.length : 0})</span>` +
+      `<span>左 RMS: <b>${r.rms_left_px} px</b></span>` +
+      `<span>右 RMS: <b>${r.rms_right_px} px</b></span>` +
+      `<span>双目 RMS: <b>${r.rms_stereo_px} px</b></span>` +
+      `<span>基线: <b>${r.baseline_mm} mm</b></span>` +
+      `<span>欧拉角(°): <b>[${euler}]</b></span>`;
+    $("appliedBadge").textContent = r.applied ? "已应用生效 ✓" : "待点击应用";
+    $("appliedBadge").className = "badge " + (r.applied ? "ok" : "warn");
+    $("btnApply").disabled = Boolean(s.computing);
+    if (r.rectified_b64) {
+      $("rectImg").src = "data:image/jpeg;base64," + r.rectified_b64;
+    }
+    if (!autoShownResult) {
+      autoShownResult = true;
+      setViewMode("rect");
+    }
+  } else {
+    autoShownResult = false;
+    $("tabRect").disabled = true;
+    if (viewMode === "rect") setViewMode("live");
+  }
+}
+
+function queueParamUpdate(patch, immediate = false) {
+  Object.assign(pendingParams, patch);
+  clearTimeout(paramTimer);
+  const run = async () => {
+    const payload = pendingParams;
+    pendingParams = {};
+    try {
+      const s = await postJson("/api/calib/params", payload);
+      renderState(s);
+      saveCalibPrefs();
+    } catch (e) {
+      alert("参数设置失败: " + e.message);
+    }
+  };
+  if (immediate) run();
+  else paramTimer = setTimeout(run, 100);
+}
+
+function onSliderExposure(val) {
+  const num = Number(val);
+  $("expInput").value = num;
+  $("expVal").textContent = `${(num / 1000).toFixed(1)} ms`;
+  queueParamUpdate({exposure_us: num}, false);
+}
+function onInputExposure(val) {
+  const num = Math.max(45, Math.min(1000000, Math.round(Number(val) || 30000)));
+  $("expInput").value = num;
+  $("expSlider").value = Math.min(300000, num);
+  $("expVal").textContent = `${(num / 1000).toFixed(1)} ms`;
+  queueParamUpdate({exposure_us: num}, true);
+}
+function stepExp(delta) {
+  const cur = latestState ? latestState.exposure_us : Number($("expInput").value);
+  const nxt = Math.max(45, Math.min(1000000, cur + delta));
+  queueParamUpdate({exposure_us: nxt}, true);
+}
+function setExpPreset(val) {
+  queueParamUpdate({exposure_us: val}, true);
+}
+
+function onSliderGain(side, val) {
+  const num = Number(val);
+  const linked = $("chkLinkGain").checked;
+  if (side === "left") {
+    $("gainLVal").textContent = `${num.toFixed(1)} dB`;
+    if (linked) {
+      $("gainRSlider").value = num;
+      $("gainRVal").textContent = `${num.toFixed(1)} dB`;
+    }
+    queueParamUpdate({gain_db_left: num, link_gain: linked}, false);
+  } else {
+    $("gainRVal").textContent = `${num.toFixed(1)} dB`;
+    if (linked) {
+      $("gainLSlider").value = num;
+      $("gainLVal").textContent = `${num.toFixed(1)} dB`;
+    }
+    queueParamUpdate({gain_db_right: num, link_gain: linked}, false);
+  }
+}
+function stepGain(side, delta) {
+  const cur = side === "left"
+    ? (latestState ? latestState.gain_db_left : Number($("gainLSlider").value))
+    : (latestState ? latestState.gain_db_right : Number($("gainRSlider").value));
+  const nxt = Math.round(Math.max(0, Math.min(12.7, cur + delta)) * 10) / 10;
+  const linked = $("chkLinkGain").checked;
+  queueParamUpdate(side === "left" ? {gain_db_left: nxt, link_gain: linked} : {gain_db_right: nxt, link_gain: linked}, true);
+}
+function toggleLinkGain() {
+  const linked = $("chkLinkGain").checked;
+  const patch = {link_gain: linked};
+  if (linked) {
+    patch.gain_db_left = Number($("gainLSlider").value);
+  }
+  queueParamUpdate(patch, true);
+}
+function toggleFocusAid() {
+  queueParamUpdate({focus_aid: $("chkFocusAid").checked}, true);
+}
+function toggleAutoCapture() {
+  const cur = latestState ? latestState.auto_capture : true;
+  queueParamUpdate({auto_capture: !cur}, true);
+}
+async function paramOp(op) {
+  try {
+    const s = await postJson("/api/calib/params", {op});
+    renderState(s);
+    saveCalibPrefs();
+  } catch (e) {
+    alert(e.message);
+  }
+}
+
+async function startCalib() {
+  try {
+    setViewMode("live");
+    const s = await postJson("/api/calib/start", {
+      exposure_us: Number($("expInput").value),
+      gain_db_left: Number($("gainLSlider").value),
+      gain_db_right: Number($("gainRSlider").value),
+      link_gain: $("chkLinkGain").checked,
+      focus_aid: $("chkFocusAid").checked,
+    });
+    renderState(s);
+  } catch (e) {
+    alert("无法开启预览: " + e.message);
+  }
+}
+async function stopCalib() {
+  try {
+    const s = await postJson("/api/calib/stop", {});
+    renderState(s);
+  } catch (e) {
+    alert("停止失败: " + e.message);
+  }
+}
+async function calibAction(action) {
+  try {
+    if (action === "compute") autoShownResult = false;
+    const s = await postJson("/api/calib/action", {action});
+    renderState(s);
+  } catch (e) {
+    alert("操作失败: " + e.message);
+  }
+}
+function resetSamples() {
+  if (!confirm("确认清空已采集的标定图像重新开始吗？")) return;
+  calibAction("reset");
+}
+async function applyCalib() {
+  try {
+    const s = await postJson("/api/calib/action", {action: "apply"});
+    renderState(s);
+    alert("已成功更新 stereo_calib.npz，扫描控制台将立即使用新标定！");
+  } catch (e) {
+    alert("应用失败: " + e.message);
+  }
+}
+async function emergencyStop() {
+  try {
+    await postJson("/api/motor/stop", {});
+  } catch (e) {}
+  try {
+    const s = await fetch("/api/calib/state").then(r => r.json());
+    renderState(s);
+  } catch (e) {}
+}
+
+let pollTimer = null;
+async function pollLoop() {
+  let delayMs = 900;
+  try {
+    const qs = lastFrameSeq >= 0 ? `?since_frame=${lastFrameSeq}` : "";
+    const s = await fetch("/api/calib/state" + qs).then(r => r.json());
+    renderState(s);
+    if (s.running) delayMs = 200;
+    else if (s.computing) delayMs = 350;
+  } catch (e) {
+    delayMs = 1200;
+  } finally {
+    pollTimer = setTimeout(pollLoop, delayMs);
+  }
+}
+
+function releaseCameraBeacon() {
+  if (latestState && latestState.running && navigator.sendBeacon) {
+    navigator.sendBeacon("/api/calib/stop", new Blob([JSON.stringify({unload: true})], {type: "application/json"}));
+  }
+}
+window.addEventListener("pagehide", releaseCameraBeacon);
+window.addEventListener("beforeunload", releaseCameraBeacon);
+
+const CALIB_PREFS_KEY = "stereo_calib_prefs_v1";
+function saveCalibPrefs() {
+  try {
+    localStorage.setItem(CALIB_PREFS_KEY, JSON.stringify({
+      exposure_us: Number($("expInput").value),
+      gain_db_left: Number($("gainLSlider").value),
+      gain_db_right: Number($("gainRSlider").value),
+      link_gain: $("chkLinkGain").checked,
+      focus_aid: $("chkFocusAid").checked,
+      beep: $("chkBeep").checked,
+    }));
+  } catch (e) {}
+}
+async function restoreCalibPrefsAndStart() {
+  try {
+    const raw = localStorage.getItem(CALIB_PREFS_KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      if (typeof p.beep === "boolean") $("chkBeep").checked = p.beep;
+      const st = await fetch("/api/calib/state").then(r => r.json());
+      if (!st.running && !st.computing) {
+        const patch = {};
+        if (typeof p.exposure_us === "number") patch.exposure_us = p.exposure_us;
+        if (typeof p.link_gain === "boolean") patch.link_gain = p.link_gain;
+        if (typeof p.gain_db_left === "number") patch.gain_db_left = p.gain_db_left;
+        if (typeof p.gain_db_right === "number") patch.gain_db_right = p.gain_db_right;
+        if (typeof p.focus_aid === "boolean") patch.focus_aid = p.focus_aid;
+        if (Object.keys(patch).length > 0) {
+          await postJson("/api/calib/params", patch);
+        }
+      }
+    }
+  } catch (e) {}
+  pollLoop();
+}
+for (const id of ["expInput", "expSlider", "gainLSlider", "gainRSlider", "chkLinkGain", "chkFocusAid", "chkBeep"]) {
+  const el = $(id);
+  if (el) el.addEventListener("change", saveCalibPrefs);
+}
+
+renderGrid({});
+restoreCalibPrefsAndStart();
+</script>
+</body>
+</html>

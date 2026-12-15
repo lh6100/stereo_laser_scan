@@ -1,0 +1,13 @@
+[Unit]
+Description=R6C V2 scan engine (replay only)
+
+[Service]
+WorkingDirectory=/home/pi/stereo_laser_scan_v2
+Environment=PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1
+UMask=0077
+ExecStartPre=/usr/bin/mkdir -p -m 700 /home/pi/stereo_laser_scan_v2/run
+ExecStart=/home/pi/stereo_laser_scan_v2/stereo-engine /home/pi/stereo_laser_scan_v2/run/engine.sock /home/pi/dm-socketcan-migration/.venv/bin/python
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=20
+NoNewPrivileges=true
