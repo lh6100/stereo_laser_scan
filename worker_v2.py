@@ -371,7 +371,7 @@ class Task:
     def capture(self,p):
         from scanner import load_motor_limits, resolve_sweep_bounds, _load_dm_modules
         from pos_vel import run_position
-        from config import camera_config_from_params, ROI_PRESETS
+        from config import camera_config_from_params, ROI_PRESETS, timed_period_s, check_timed_roi
         from trigger_gpio import LaserTtlController,GpioTrigger
         from gige_camera import DualCameraSyncRig
         check(subprocess.run(["systemctl","is-active","stereo-laser-web.service"],capture_output=True).stdout.strip()==b"inactive","旧扫描服务未停止，拒绝接管")
@@ -395,19 +395,17 @@ class Task:
             self.dy=cached_dy if cached_dy is not None else 0.
         self.source_dy=self.dy
         j.dark_reference=int(p.get("dark_reference") is True)
-        trigger_mode=p.get("trigger_mode","time" if p["camera_mode"]=="bin2_full" else "angle")
+        trigger_mode=p.get("trigger_mode","time")
         check(trigger_mode in ("time","angle"),"触发模式无效")
         j.clocked=int(trigger_mode=="time")
-        check(not j.clocked or p["camera_mode"]=="bin2_full","等时触发仅验证了 2×2 全幅")
-        j.min_dt=.04125 if j.clocked else max(minimum,float(p.get("min_interval_s") or minimum))
+        j.min_dt=timed_period_s(p["camera_mode"]) if j.clocked else max(minimum,float(p.get("min_interval_s") or minimum))
         j.speed=float(p.get("speed_rad_s",.025))
-        j.step=math.radians(float(p.get("step_deg",.06)))
-        if j.clocked:
-            j.step=j.speed*j.min_dt
+        j.step=j.speed*j.min_dt if j.clocked else math.radians(float(p.get("step_deg",.06)))
         j.exposure=cam.exposure_us/1e6
         check(.01<=j.speed<=.075, f"摆动速度 {j.speed:.3f} rad/s 需在 0.010~0.075 rad/s 之间")
-        check(.0004<=j.step<=.01, f"触发步长 {math.degrees(j.step):.3f}° 超出有效范围")
-        check(j.step/j.speed>=j.min_dt - 1e-6, f"触发间隔 {j.step/j.speed*1000:.1f} ms 小于当前ROI最短周期 {j.min_dt*1000:.1f} ms，请增大步长或降低速度")
+        if not j.clocked:
+            check(.0004<=j.step<=.01, f"触发步长 {math.degrees(j.step):.3f}° 超出有效范围")
+            check(j.step/j.speed>=j.min_dt - 1e-6, f"触发间隔 {j.step/j.speed*1000:.1f} ms 小于当前ROI最短周期 {j.min_dt*1000:.1f} ms，请增大步长或降低速度")
         check(0<j.exposure<=min(.01,j.min_dt) and 0<=cam.gain_db<=24,"曝光或增益超出范围")
         self.cfg=LaserExtractConfig(min_intensity=float(p.get("min_intensity",20)),min_contrast=float(p.get("min_contrast",12)),
             z_min_m=float(p.get("z_min_m",1.5)),z_max_m=float(p.get("z_max_m",7)))
@@ -446,9 +444,7 @@ class Task:
                 self.roi=rig.roi_summary()
                 j.w,j.h=self.roi["width"],self.roi["height"]
                 if j.clocked:
-                    check((j.w,j.h)==(1224,1024) and all(
-                        self.roi[side]["resulting_fps"]>=1/j.min_dt for side in ("left","right")),
-                        "相机当前上限不足以等时触发")
+                    check_timed_roi(p["camera_mode"],self.roi)
                 check((j.w,j.h)==(rig.right.width,rig.right.height),"双目尺寸不一致")
                 check(shutil.disk_usage(self.path).free>self.n*(j.w*j.h*2.2+150000)+512*1024**2,"磁盘空间不足")
                 for side in ("left","right"):(self.path/side).mkdir()

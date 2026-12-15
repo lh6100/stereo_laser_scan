@@ -113,7 +113,9 @@ class TestV2(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv("STEREO_TEST_TIME_RT")=="1", "requires CPU 6 and FIFO 30")
     def test_timed_trigger(self):
-        self.test_control_to_camera_to_storage("MIT_RT",timed=True)
+        for period in (.0175,.0225,.04125,.044):
+            with self.subTest(period=period):
+                self.test_control_to_camera_to_storage("MIT_RT",timed=period)
 
     def test_control_to_camera_to_storage(self,position=False,timed=False):
         from motor_driver import Telemetry
@@ -130,7 +132,7 @@ class TestV2(unittest.TestCase):
               step=.0015,min_dt=.02,first=-.01,last=.020,speed=.025,exposure=.001)
         if timed:
             j.clocked=1
-            j.min_dt=.04125
+            j.min_dt=timed
             j.step=j.min_dt*j.speed
         j.left,j.right=[c._native_rx_handle for c in cams]
         maps=np.zeros((40,30,2),np.int16)
@@ -147,6 +149,9 @@ class TestV2(unittest.TestCase):
         sim=MotorSimulator(peer)
         end=threading.Event()
         with open(root/"pulse","w+b") as pulse,open(root/"laser","w+b") as laser:
+            # Mirror GPIO initialization and allocate the fake output before timing edges.
+            pulse.write(b"0")
+            pulse.flush()
             j.pulse=pulse.fileno()
             j.laser=laser.fileno()
             ptr=lib.engine_start(ct.byref(j))
@@ -200,10 +205,10 @@ class TestV2(unittest.TestCase):
                 self.assertEqual(stats[0],stats[1])
                 if timed:
                     rows=np.genfromtxt(root/"frames.csv",names=True,delimiter=",")
-                    self.assertEqual(len(rows),21)
+                    self.assertEqual(len(rows),1+int((.85-.0045-.001)/timed))
                     self.assertEqual(miss.value,0)
-                    np.testing.assert_allclose(np.diff(rows["trigger_deadline_mono"]),.04125,atol=1e-8)
-                    self.assertLess(np.max(np.abs(np.diff(rows["t_trigger_mono"])-.04125)),.0005)
+                    np.testing.assert_allclose(np.diff(rows["trigger_deadline_mono"]),timed,atol=1e-8)
+                    self.assertLess(np.max(np.abs(np.diff(rows["t_trigger_mono"])-timed)),.0005)
                 self.assertEqual(stats[0],len(list((root/"left").glob("*.png"))))
                 self.assertEqual(stats[0],len(list((root/"right").glob("*.png"))))
                 self.assertEqual(sim.commands[-1][1],DISABLED)

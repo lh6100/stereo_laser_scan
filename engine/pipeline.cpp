@@ -228,7 +228,7 @@ struct Pipeline {
             grid={j.first+0.5*j.speed*p.ramp,j.step,std::max(j.first+0.5*j.speed*p.ramp+j.step,j.last-0.5*j.speed*p.ramp-0.001)};
             check(grid.count()>=2 && grid.count()<10000,"invalid grid");
             if(j.clocked){
-                check(j.min_dt>=.04125 && j.min_dt<=.1 && j.exposure>0 && j.exposure<=.010,
+                check(j.min_dt>=.0175 && j.min_dt<=.1 && j.exposure>0 && j.exposure<=.010,
                       "invalid timed capture parameters");
                 // Leave 2 ms for the servo transition in addition to the full exposure.
                 slots_due=1+int(std::floor((p.total-2*p.ramp-.0045-j.exposure)/j.min_dt));

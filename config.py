@@ -209,6 +209,25 @@ class CameraConfig:
         return 300 if px > 2_500_000 else 200
 
 
+def timed_period_s(mode: str) -> float:
+    """Validated fixed periods. Bin2 has a shorter minimum than the angular guard."""
+    return .04125 if mode == "bin2_full" else float(ROI_PRESETS[mode]["min_interval_s"])
+
+
+def check_timed_roi(mode: str, roi: Dict[str, Any]) -> None:
+    preset = ROI_PRESETS[mode]
+    b = int(preset["binning"])
+    width = preset["roi_width"] or SENSOR_WIDTH_FULL // b
+    height = preset["roi_height"] or SENSOR_HEIGHT_FULL // b
+    period = timed_period_s(mode)
+    for side in ("left", "right"):
+        actual = roi[side]
+        if (actual["width"], actual["height"], roi["binning"]) != (width, height, b):
+            raise ValueError(f"{side} 实际 ROI 与所选等时预设不一致")
+        if not actual["resulting_fps"] >= 1 / period:
+            raise ValueError(f"{side} 相机帧率不足，当前预设需要 {1/period:.2f} fps")
+
+
 def camera_config_from_params(params: Dict[str, Any]) -> Tuple[CameraConfig, float]:
     """Build CameraConfig and default min_interval_s from preset `camera_mode` or raw ROI params."""
     exp = int(params.get("exposure_us", 800))

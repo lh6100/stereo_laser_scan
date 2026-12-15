@@ -26,6 +26,26 @@ class _FakeSysfsController(LaserTtlController):
 
 
 class TestConfigAndGpio(unittest.TestCase):
+    def test_timed_presets_match_web_and_hardware(self):
+        import re
+        from config import ROI_PRESETS, timed_period_s, check_timed_roi
+        page=(ROOT/"static"/"v2.html").read_text(encoding="utf-8")
+        periods=dict(re.findall(r'<option value="([^"]+)" data-period-ms="([0-9.]+)"',page))
+        self.assertEqual(set(periods),set(ROI_PRESETS))
+        for key,cfg in ROI_PRESETS.items():
+            with self.subTest(key=key):
+                ms=float(periods[key])
+                self.assertAlmostEqual(ms/1000,timed_period_s(key))
+                b=cfg["binning"]
+                cam=dict(width=cfg["roi_width"] or 2448//b,height=cfg["roi_height"] or 2048//b,
+                         resulting_fps=1000/ms+1)
+                roi=dict(binning=b,left=cam.copy(),right=cam.copy())
+                check_timed_roi(key,roi)
+                with self.assertRaises(ValueError):
+                    check_timed_roi(key,dict(roi,right=dict(cam,resulting_fps=10)))
+                with self.assertRaises(ValueError):
+                    check_timed_roi(key,dict(roi,left=dict(cam,height=256)))
+
     def test_camera_link_profile_adaptation(self) -> None:
         cfg_bin2 = CameraConfig(binning=2)
         self.assertEqual(cfg_bin2.resolve_packet_size("left", "eth0"), 8192)
