@@ -37,7 +37,7 @@ struct Job {
     const ReconConfigC *cfg;
 };
 struct Event {
-    double time=0,goal=0,pos=0,vel=0,sample=0,elapsed=0,deadline=0;
+    double time=0,goal=0,pos=0,vel=0,sample=0,elapsed=0,deadline=0,spacing_wait_us=0,gpio_write_us=0;
 };
 struct Frame {
     cv::Mat a,b;
@@ -102,9 +102,14 @@ struct Pipeline {
     void timed_loop(){
         const int64_t anchor=llround(request.time*1e9)+2500000;
         const int64_t period=llround(j.min_dt*1e9);
+        int64_t previous=0;
         for(int i=0;i<slots_due;++i){
             const int64_t target=anchor+int64_t(i)*period;
-            const int64_t early=target-120000;
+            const EdgeWindow window(target,period,previous);
+            if(window.due>window.latest){
+                fail("上一帧 GPIO 写入延迟过大，无法在 500 微秒内满足双目最小触发间隔");return;
+            }
+            const int64_t early=window.due-120000;
             const timespec alarm{early/1000000000,early%1000000000};
             int rc;
             do{rc=clock_nanosleep(CLOCK_MONOTONIC,TIMER_ABSTIME,&alarm,nullptr);}while(rc==EINTR);
@@ -114,7 +119,8 @@ struct Pipeline {
             Event e{};
             e.deadline=target*1e-9;
             e.goal=grid.origin+j.speed*(.0025+i*j.min_dt+.5*j.exposure);
-            while(ns()<target){} // short final wait on the dedicated trigger CPU
+            e.spacing_wait_us=(window.due-target)*.001;
+            while(ns()<window.due){} // short final wait on the dedicated trigger CPU
             {
                 std::lock_guard<std::mutex> lk(edge);
                 if(stopping||failed||!lit)return;
@@ -125,16 +131,18 @@ struct Pipeline {
                     e.pos=snap_pos;e.vel=snap_vel;e.sample=snap_ts;e.elapsed=snap_elapsed;
                     if(v==version.load()){fresh=true;break;}
                 }
-                const double cur=now();
-                if(!fresh || cur-e.sample>.012 || e.sample>cur+.002 || cur-e.deadline>.0005 ||
-                   (i && cur-last_pulse.load()<j.min_dt-.0002)){
+                const auto before=ns();
+                const double cur=before*1e-9;
+                if(!fresh || cur-e.sample>.012 || e.sample>cur+.002 || !window.valid(before)){
                     std::fprintf(stderr,"timed frame %d late_us=%.2f age_ms=%.2f interval_ms=%.4f fresh=%d\n",
-                        i+1,(cur-e.deadline)*1e6,(cur-e.sample)*1e3,(cur-last_pulse.load())*1e3,int(fresh));
-                    fail("missed timed edge or stale motor sample");return;
+                        i+1,(cur-e.deadline)*1e6,(cur-e.sample)*1e3,(before-previous)*1e-6,int(fresh));
+                    fail(!window.valid(before) ? "等时触发调度延迟超过 500 微秒，已停止扫描" :
+                         "触发前电机反馈时间异常或未取得一致样本，已停止扫描");return;
                 }
                 if(!level(j.pulse,true)){fail("camera trigger failed");return;}
-                e.time=now();
-                last_pulse=e.time;
+                previous=ns();
+                e.time=previous*1e-9;
+                e.gpio_write_us=(previous-before)*.001;
             }
             timespec pulse{0,300000};
             while(nanosleep(&pulse,&pulse)<0 && errno==EINTR){}
@@ -241,7 +249,7 @@ struct Pipeline {
         meta.exceptions(std::ios::failbit|std::ios::badbit);
         cloud.open(out/"stream.bin",std::ios::binary);
         meta.open(out/"frames.csv");
-        meta<<std::setprecision(17)<<"trigger_index,t_trigger_mono,target_rad,motor_pos_rad,motor_vel_rad_s,feedback_mono,elapsed_s,block_id,left_ts_ns,right_ts_ns,points,trigger_deadline_mono\n";
+        meta<<std::setprecision(17)<<"trigger_index,t_trigger_mono,target_rad,motor_pos_rad,motor_vel_rad_s,feedback_mono,elapsed_s,block_id,left_ts_ns,right_ts_ns,points,trigger_deadline_mono,spacing_wait_us,gpio_write_us\n";
     }
     void fail(const char* msg){
         std::lock_guard<std::mutex> lk(err_mu);
@@ -393,7 +401,7 @@ struct Pipeline {
             cloud.flush();
             auto e=f.event;
             meta<<f.id<<','<<e.time<<','<<e.goal<<','<<e.pos<<','<<e.vel<<','<<e.sample<<','<<e.elapsed<<','
-                <<f.left.block_id<<','<<f.left.timestamp_ns<<','<<f.right.timestamp_ns<<','<<res.count<<','<<e.deadline<<'\n';
+                <<f.left.block_id<<','<<f.left.timestamp_ns<<','<<f.right.timestamp_ns<<','<<res.count<<','<<e.deadline<<','<<e.spacing_wait_us<<','<<e.gpio_write_us<<'\n';
             lk.lock();++written;cv.notify_all();
         }
     }

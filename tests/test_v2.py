@@ -208,7 +208,13 @@ class TestV2(unittest.TestCase):
                     self.assertEqual(len(rows),1+int((.85-.0045-.001)/timed))
                     self.assertEqual(miss.value,0)
                     np.testing.assert_allclose(np.diff(rows["trigger_deadline_mono"]),timed,atol=1e-8)
-                    self.assertLess(np.max(np.abs(np.diff(rows["t_trigger_mono"])-timed)),.0005)
+                    edges=rows["t_trigger_mono"]
+                    scheduled=rows["trigger_deadline_mono"]
+                    expected_wait=np.maximum(0,edges[:-1]+timed-.0002-scheduled[1:])*1e6
+                    np.testing.assert_allclose(rows["spacing_wait_us"][1:],expected_wait,atol=.002)
+                    self.assertTrue(np.all(rows["gpio_write_us"]>=0))
+                    self.assertGreaterEqual(np.min(np.diff(edges)),timed-.00020001)
+                    self.assertLess(np.max(np.abs(np.diff(edges)-timed)),.0005)
                 self.assertEqual(stats[0],len(list((root/"left").glob("*.png"))))
                 self.assertEqual(stats[0],len(list((root/"right").glob("*.png"))))
                 self.assertEqual(sim.commands[-1][1],DISABLED)

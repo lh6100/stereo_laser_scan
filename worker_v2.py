@@ -484,7 +484,10 @@ class Task:
             if self.job.clocked:
                 check(n==self.n and self.missed==0,"等时触发序列不完整")
                 dt=np.diff([float(r["t_trigger_mono"]) for r in rows])
+                waits=[float(r["spacing_wait_us"]) for r in rows]
                 self.extra["trigger_stats"]=dict(period_s=self.job.min_dt,interval_sd_us=float(dt.std()*1e6),
+                    spacing_adjustments=sum(v>0 for v in waits),max_spacing_wait_us=max(waits),
+                    max_gpio_write_us=max(float(r["gpio_write_us"]) for r in rows),
                     max_error_us=float(np.max(np.abs(dt-self.job.min_dt))*1e6),cpu=6,fifo=30,
                     cadence="CLOCK_MONOTONIC absolute",count=n)
             for side in ("left","right"):

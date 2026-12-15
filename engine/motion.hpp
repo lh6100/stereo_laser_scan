@@ -36,6 +36,16 @@ struct CountRamp {
         return code;
     }
 };
+// Keep the absolute timeline. A delayed GPIO write only shifts subsequent
+// edges until the minimum inter-trigger gap can be met on schedule again.
+struct EdgeWindow {
+    static constexpr std::int64_t early_ns=200000, late_ns=500000;
+    std::int64_t due, latest;
+    EdgeWindow(std::int64_t target, std::int64_t period, std::int64_t previous)
+        : due(previous ? std::max(target,previous+period-early_ns) : target),
+          latest(target+late_ns) {}
+    bool valid(std::int64_t when) const { return when>=due && when<=latest; }
+};
 struct Grid {
     double origin=0,step=0,limit=0;
     int next=0,skipped=0;
