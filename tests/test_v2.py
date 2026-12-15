@@ -111,7 +111,11 @@ class TestV2(unittest.TestCase):
     def test_mit_count_to_camera_to_storage(self):
         self.test_control_to_camera_to_storage("MIT_RT_COUNT")
 
-    def test_control_to_camera_to_storage(self,position=False):
+    @unittest.skipUnless(os.getenv("STEREO_TEST_TIME_RT")=="1", "requires CPU 6 and FIFO 30")
+    def test_timed_trigger(self):
+        self.test_control_to_camera_to_storage("MIT_RT",timed=True)
+
+    def test_control_to_camera_to_storage(self,position=False,timed=False):
         from motor_driver import Telemetry
         lib=library()
         tmp=tempfile.TemporaryDirectory()
@@ -124,6 +128,10 @@ class TestV2(unittest.TestCase):
             cam.start_acquisition()
         j=Job(w=40,h=30,rw=30,rh=40,slots=6,workers=2,out=os.fsencode(root),source=b"",
               step=.0015,min_dt=.02,first=-.01,last=.020,speed=.025,exposure=.001)
+        if timed:
+            j.clocked=1
+            j.min_dt=.04125
+            j.step=j.min_dt*j.speed
         j.left,j.right=[c._native_rx_handle for c in cams]
         maps=np.zeros((40,30,2),np.int16)
         flags=np.ones((40,30),np.uint8)
@@ -190,6 +198,12 @@ class TestV2(unittest.TestCase):
                 self.assertFalse(lib.engine_progress(ptr,stats))
                 self.assertGreater(stats[0],10)
                 self.assertEqual(stats[0],stats[1])
+                if timed:
+                    rows=np.genfromtxt(root/"frames.csv",names=True,delimiter=",")
+                    self.assertEqual(len(rows),21)
+                    self.assertEqual(miss.value,0)
+                    np.testing.assert_allclose(np.diff(rows["trigger_deadline_mono"]),.04125,atol=1e-8)
+                    self.assertLess(np.max(np.abs(np.diff(rows["t_trigger_mono"])-.04125)),.0005)
                 self.assertEqual(stats[0],len(list((root/"left").glob("*.png"))))
                 self.assertEqual(stats[0],len(list((root/"right").glob("*.png"))))
                 self.assertEqual(sim.commands[-1][1],DISABLED)

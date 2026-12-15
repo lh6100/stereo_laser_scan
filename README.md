@@ -6,6 +6,12 @@
  
  回退前确认任务已结束且激光关闭。执行 sudo systemctl disable --now stereo-v2-web，然后 sudo systemctl stop stereo-v2-engine，最后 sudo systemctl enable --now stereo-laser-web。
  
+## 相机触发
+
+全视野 2×2（1224×1024）默认使用等时触发。相机上限需达到 24.2425 fps，CPU 6 的 FIFO 30 线程按单调时钟绝对时间每 41.25 ms 输出一次双目脉冲。进入匀速段后启动，激光仅在扫描窗口持续点亮。等时模式的 step_deg 是按设定速度计算的名义间距。实际空间采样间距随电机速度变化。其他 ROI 和按角度采样的实验可选择角度触发。旧版客户端如需保持原行为，请显式传 trigger_mode="angle"。
+
+日志 frames.csv 的 trigger_deadline_mono 是等时触发的计划时刻，t_trigger_mono 为 GPIO 拉高写入返回后的主机时间，单位为秒。manifest.json 的 trigger_stats 记录间隔标准差和最大绝对偏差。等时模式下 grid_missing 对应缺少的时间槽，不代表等角度覆盖。更新时同步编译 libpipeline.so 并更新 worker_v2.py。
+
 ## 当前 Git 部署
 
 板端与开发机均跟踪 [main 分支](https://github.com/lh6100/stereo_laser_scan/tree/main)。推送不会自动更换板上运行的代码。

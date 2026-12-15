@@ -177,12 +177,12 @@
           <input id="z_max_m" type="number" value="8.0" min="0.5" max="20" step="0.5" />
         </label>
         <label style="grid-column:span 2;">分辨率 / ROI 高帧率模式
-          <select id="camera_mode" onchange="onCameraModeChange()">
+          <select id="camera_mode" onchange="if (this.value==='bin2_full') $('trigger_mode').value='time'; onCameraModeChange()">
             <option value="roi_1224x1024">中心 ROI 1224×1024 (6mm等效12mm视野 · 44 FPS 原生1×1)</option>
             <option value="roi_1224x768">极速中心 ROI 1224×768 (窄幅扫掠 · 57 FPS 原生1×1)</option>
             <option value="roi_2448x1024">全宽半高 ROI 2448×1024 (完整左右视野 · 44 FPS 双千兆)</option>
             <option value="roi_1600x1024">长线 ROI 1600×1024 (长激光线 · 44 FPS 原生1×1)</option>
-            <option value="bin2_full" selected>全视野 2×2 Binning (1224×1024 · ~23 FPS 满视野·推荐)</option>
+            <option value="bin2_full" selected>全视野 2×2 Binning (1224×1024 · 等时 24.24 FPS·推荐)</option>
             <option value="full_res">全分辨率无裁剪 (2448×2048 · 22.7 FPS 全速双千兆)</option>
           </select>
         </label>
@@ -252,7 +252,13 @@
         <label>摆动速度 (rad/s)
           <input id="speed_rad_s" type="number" value="0.038" min="0.005" max="3.0" step="0.005" />
         </label>
-        <label>触发步长 (°)
+        <label style="grid-column:span 2;">双目触发
+          <select id="trigger_mode" onchange="syncTriggerMode()">
+            <option value="time" selected>等时触发 · 41.25 ms · 24.24 fps（全视野 2×2）</option>
+            <option value="angle">角度触发 · 使用电机反馈</option>
+          </select>
+        </label>
+        <label id="angleStepLabel">角度触发步长 (°)
           <input id="step_deg" type="number" value="0.10" min="0.02" max="10" step="0.01" />
         </label>
         <label>扫描方式
@@ -278,7 +284,7 @@
         <button class="btn-sm" onclick="setDensity('roi_1224x1024', 0.038, 0.05)">超密激光(43FPS·0.05°)</button>
         <button class="btn-sm" onclick="setDensity('roi_1224x768', 0.075, 0.08)">极速54FPS(0.08°)</button>
         <button class="btn-sm" onclick="setDensity('roi_2448x1024', 0.06, 0.08)">全宽43FPS(0.08°)</button>
-        <button class="btn-sm" onclick="setDensity('bin2_full', 0.038, 0.10)">满视野推荐(bin2·0.10°)</button>
+        <button class="btn-sm" onclick="setDensity('bin2_full', 0.038, 0.10)">满视野推荐(bin2·24.24 FPS)</button>
         <button class="btn-sm" onclick="setDensity('full_res', 0.038, 0.10)">全幅5MP(22FPS·0.10°)</button>
       </div>
       <label><input id="darkRef" type="checkbox" checked style="width:auto"> 扫描前采集关光背景（推荐降噪）</label>
@@ -1962,7 +1968,7 @@ function reloadCurrentCloud() { if (currentScanId) loadCloud(currentScanId); }
 function downloadPly() { if (currentScanId) window.location.href = `/api/scans/${encodeURIComponent(currentScanId)}/ply`; }
 const PREF_IDS = [
   "exposure_us", "gain_db", "min_intensity", "min_contrast", "z_min_m", "z_max_m",
-  "camera_mode", "roi_width", "roi_height", "roi_offset_x", "roi_offset_y",
+  "camera_mode", "trigger_mode", "roi_width", "roi_height", "roi_offset_x", "roi_offset_y",
   "left_deg", "right_deg", "speed_rad_s", "step_deg", "center_mode", "control_mode",
   "expected_hole_mm", "webVoxelMm", "ptSize", "sr_method", "fuse_voxel_mm"
 ];
@@ -1999,13 +2005,24 @@ function loadPrefs() {
 }
 
 function setExp(v) { $("exposure_us").value = v; savePrefs(); }
+function syncTriggerMode() {
+  const eligible = $("camera_mode").value === "bin2_full";
+  const choice = $("trigger_mode");
+  choice.options[0].disabled = !eligible;
+  if (!eligible) choice.value = "angle";
+  const fixed = choice.value === "time";
+  $("angleStepLabel").style.display = fixed ? "none" : "";
+  $("step_deg").disabled = fixed;
+}
 function onCameraModeChange() {
+  syncTriggerMode();
   const mode = $("camera_mode").value;
   $("customRoiBox").style.display = mode === "custom" ? "grid" : "none";
   savePrefs();
 }
 function setDensity(mode, spd, step) {
   $("camera_mode").value = String(mode);
+  $("trigger_mode").value = mode === "bin2_full" ? "time" : "angle";
   onCameraModeChange();
   const curExp = parseInt($("exposure_us").value, 10) || 0;
   if (curExp > 10000 || curExp < 100) $("exposure_us").value = 9000;
@@ -2027,7 +2044,8 @@ function readParams() {
     left_deg: parseFloat($("left_deg").value),
     right_deg: parseFloat($("right_deg").value),
     speed_rad_s: parseFloat($("speed_rad_s").value),
-    step_deg: parseFloat($("step_deg").value),
+    trigger_mode: $("trigger_mode").value,
+    step_deg: $("trigger_mode").value === "time" ? parseFloat($("speed_rad_s").value)*0.04125*180/Math.PI : parseFloat($("step_deg").value),
     cycles: 1,
     dark_reference: $("darkRef").checked,
     one_way: true,

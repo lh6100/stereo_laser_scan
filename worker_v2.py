@@ -23,7 +23,7 @@ from reconstruct import LaserExtractConfig, StereoReconstructor, write_ply_xyzrg
 
 P=ct.c_void_p
 class Job(ct.Structure):
-    _fields_=[(k,ct.c_int) for k in "w h rw rh frames workers slots pulse laser dark_reference".split()]
+    _fields_=[(k,ct.c_int) for k in "w h rw rh frames workers slots pulse laser dark_reference clocked".split()]
     _fields_+=[(k,ct.c_double) for k in "step min_dt first last speed exposure".split()]
     _fields_+=[("source",ct.c_char_p),("out",ct.c_char_p)]
     _fields_+=[(k,P) for k in "left right l1 l2 r1 r2 vl vr bg_l bg_r q cfg".split()]
@@ -310,6 +310,9 @@ class Task:
         check(0<j.w<=2448 and 0<j.h<=2048,"图像尺寸错误")
         j.workers = 6
         j.slots = 280 if (self.live and j.w * j.h >= 2_000_000) else (128 if self.live else 32)
+        if self.live and j.clocked:
+            # Buffer the whole normal sweep when TF card writeback stalls.
+            j.slots=max(j.slots,min(512,self.n+4))
         recon=StereoReconstructor(str(CALIB),self.cfg)
         recon.set_epipolar_dy(self.dy)
         b=recon.get_bundle((j.rw,j.rh),roi=self.roi)
@@ -392,9 +395,15 @@ class Task:
             self.dy=cached_dy if cached_dy is not None else 0.
         self.source_dy=self.dy
         j.dark_reference=int(p.get("dark_reference") is True)
-        j.min_dt=max(minimum,float(p.get("min_interval_s") or minimum))
+        trigger_mode=p.get("trigger_mode","time" if p["camera_mode"]=="bin2_full" else "angle")
+        check(trigger_mode in ("time","angle"),"触发模式无效")
+        j.clocked=int(trigger_mode=="time")
+        check(not j.clocked or p["camera_mode"]=="bin2_full","等时触发仅验证了 2×2 全幅")
+        j.min_dt=.04125 if j.clocked else max(minimum,float(p.get("min_interval_s") or minimum))
         j.speed=float(p.get("speed_rad_s",.025))
         j.step=math.radians(float(p.get("step_deg",.06)))
+        if j.clocked:
+            j.step=j.speed*j.min_dt
         j.exposure=cam.exposure_us/1e6
         check(.01<=j.speed<=.075, f"摆动速度 {j.speed:.3f} rad/s 需在 0.010~0.075 rad/s 之间")
         check(.0004<=j.step<=.01, f"触发步长 {math.degrees(j.step):.3f}° 超出有效范围")
@@ -427,11 +436,19 @@ class Task:
             )
             check(j.last > j.first, f"扫描区间无效: left={math.degrees(j.first):.2f}°, right={math.degrees(j.last):.2f}°")
             self.n=int((j.last-j.first)/j.step)+1
+            if j.clocked:
+                cruise_time=(j.last-j.first)/j.speed-.35
+                self.n=1+math.floor((cruise_time-.0045-j.exposure)/j.min_dt)
+                check(2<=self.n<10000,"无效等时采集长度")
             period=.001
             duration=(j.last-j.first)*2/j.speed+(bounds[1]-bounds[0])/.05+10
             with rig, GpioTrigger(128,.0003) as trigger:
                 self.roi=rig.roi_summary()
                 j.w,j.h=self.roi["width"],self.roi["height"]
+                if j.clocked:
+                    check((j.w,j.h)==(1224,1024) and all(
+                        self.roi[side]["resulting_fps"]>=1/j.min_dt for side in ("left","right")),
+                        "相机当前上限不足以等时触发")
                 check((j.w,j.h)==(rig.right.width,rig.right.height),"双目尺寸不一致")
                 check(shutil.disk_usage(self.path).free>self.n*(j.w*j.h*2.2+150000)+512*1024**2,"磁盘空间不足")
                 for side in ("left","right"):(self.path/side).mkdir()
@@ -451,7 +468,9 @@ class Task:
                 self.extra=dict(camera_config=asdict(cam),camera_roi=self.roi,binning=cam.binning,
                     motor_backend="cpp",control_mode=mode,step_deg=math.degrees(j.step),speed_rad_s=j.speed,
                     motor_native_timing=self.timing,actual_bounds_rad=[j.first,j.last],center_rad=center,
-                    period_s=period,min_interval_s=j.min_dt,
+                    period_s=period,min_interval_s=j.min_dt,trigger_mode=trigger_mode,
+                    trigger_period_s=j.min_dt if j.clocked else None,
+                    timed_count=self.n if j.clocked else None,
                     packet_sizes=[rig.left.packet_size,rig.right.packet_size])
         finally:
             try:laser.set_state(False)
@@ -466,6 +485,12 @@ class Task:
         check(len(rows)==n and all(int(r["trigger_index"])==i for i,r in enumerate(rows,1)),"帧序错误")
         counts=[int(r["points"]) for r in rows]
         if self.live:
+            if self.job.clocked:
+                check(n==self.n and self.missed==0,"等时触发序列不完整")
+                dt=np.diff([float(r["t_trigger_mono"]) for r in rows])
+                self.extra["trigger_stats"]=dict(period_s=self.job.min_dt,interval_sd_us=float(dt.std()*1e6),
+                    max_error_us=float(np.max(np.abs(dt-self.job.min_dt))*1e6),cpu=6,fifo=30,
+                    cadence="CLOCK_MONOTONIC absolute",count=n)
             for side in ("left","right"):
                 check(all((self.path/side/f"{i:04d}.png").stat().st_size>0 for i in range(1,n+1)),"图像未完整保存")
             if self.auto_dy and n>=5 and int(np.count_nonzero(counts))>=5:

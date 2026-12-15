@@ -24,7 +24,7 @@ using namespace std::chrono_literals;
 namespace fs=std::filesystem;
 using U8=unsigned char;
 struct Job {
-    int w,h,rw,rh,frames,workers,slots,pulse,laser,dark_reference;
+    int w,h,rw,rh,frames,workers,slots,pulse,laser,dark_reference,clocked;
     double step,min_dt,first,last,speed,exposure;
     const char *source,*out;
     void *left,*right;
@@ -37,7 +37,7 @@ struct Job {
     const ReconConfigC *cfg;
 };
 struct Event {
-    double time=0,goal=0,pos=0,vel=0,sample=0,elapsed=0;
+    double time=0,goal=0,pos=0,vel=0,sample=0,elapsed=0,deadline=0;
 };
 struct Frame {
     cv::Mat a,b;
@@ -85,6 +85,65 @@ struct Pipeline {
         do { rc=eventfd_write(wake,1); } while(rc<0 && errno==EINTR);
         if(rc<0)fail("trigger notification failed");
     }
+    // Single producer on the motor core. Publish the latest sample without waiting for GPIO.
+    std::atomic<uint64_t> version{0};
+    std::atomic<double> snap_pos{0},snap_vel{0},snap_ts{0},snap_elapsed{0};
+    bool launched=false;
+    int slots_due=0;
+    void publish(double pos,double vel,double sample,double elapsed){
+        ++version;
+        snap_pos=pos;snap_vel=vel;snap_ts=sample;snap_elapsed=elapsed;
+        ++version;
+    }
+    static int64_t ns(){
+        timespec t{};clock_gettime(CLOCK_MONOTONIC,&t);
+        return int64_t(t.tv_sec)*1000000000+t.tv_nsec;
+    }
+    void timed_loop(){
+        const int64_t anchor=llround(request.time*1e9)+2500000;
+        const int64_t period=llround(j.min_dt*1e9);
+        for(int i=0;i<slots_due;++i){
+            const int64_t target=anchor+int64_t(i)*period;
+            const int64_t early=target-120000;
+            const timespec alarm{early/1000000000,early%1000000000};
+            int rc;
+            do{rc=clock_nanosleep(CLOCK_MONOTONIC,TIMER_ABSTIME,&alarm,nullptr);}while(rc==EINTR);
+            if(rc){fail("trigger clock wait failed");return;}
+            if(stopping||failed||!lit)return;
+            if(i-consumed.load()>=int(events.size())-1){fail("timed event queue full");return;}
+            Event e{};
+            e.deadline=target*1e-9;
+            e.goal=grid.origin+j.speed*(.0025+i*j.min_dt+.5*j.exposure);
+            while(ns()<target){} // short final wait on the dedicated trigger CPU
+            {
+                std::lock_guard<std::mutex> lk(edge);
+                if(stopping||failed||!lit)return;
+                bool fresh=false;
+                for(int n=0;n<64;++n){
+                    auto v=version.load();
+                    if(v&1)continue;
+                    e.pos=snap_pos;e.vel=snap_vel;e.sample=snap_ts;e.elapsed=snap_elapsed;
+                    if(v==version.load()){fresh=true;break;}
+                }
+                const double cur=now();
+                if(!fresh || cur-e.sample>.012 || e.sample>cur+.002 || cur-e.deadline>.0005 ||
+                   (i && cur-last_pulse.load()<j.min_dt-.0002)){
+                    std::fprintf(stderr,"timed frame %d late_us=%.2f age_ms=%.2f interval_ms=%.4f fresh=%d\n",
+                        i+1,(cur-e.deadline)*1e6,(cur-e.sample)*1e3,(cur-last_pulse.load())*1e3,int(fresh));
+                    fail("missed timed edge or stale motor sample");return;
+                }
+                if(!level(j.pulse,true)){fail("camera trigger failed");return;}
+                e.time=now();
+                last_pulse=e.time;
+            }
+            timespec pulse{0,300000};
+            while(nanosleep(&pulse,&pulse)<0 && errno==EINTR){}
+            if(!level(j.pulse,false)){fail("camera trigger reset failed");return;}
+            events[i%events.size()]=e;
+            fired.store(i+1);
+            cv.notify_all();
+        }
+    }
     void trigger_loop(){
         for(;;){
             eventfd_t n;
@@ -94,6 +153,7 @@ struct Pipeline {
             }
             if(stopping || failed)return;
             if(!pending)continue;
+            if(j.clocked){timed_loop();return;}
             Event e=request;
             {
                 std::lock_guard<std::mutex> lock(edge);
@@ -130,6 +190,14 @@ struct Pipeline {
                     check(!sched_setaffinity(0,sizeof(set),&set) &&
                           !sched_setscheduler(0,SCHED_FIFO,&param),"trigger scheduling failed");
                 }
+                if(j.clocked){
+                    cpu_set_t set; CPU_ZERO(&set);
+                    sched_param param{};
+                    check(!sched_getaffinity(0,sizeof(set),&set) && CPU_COUNT(&set)==1 &&
+                          CPU_ISSET(6,&set) && sched_getscheduler(0)==SCHED_FIFO &&
+                          !sched_getparam(0,&param) && param.sched_priority==30,
+                          "timed mode requires verified CPU6 FIFO30");
+                }
                 init.set_value();
             }catch(...){init.set_exception(std::current_exception());return;}
             guarded(&Pipeline::trigger_loop);
@@ -159,6 +227,13 @@ struct Pipeline {
             Profile p(j.first,j.last,j.speed);
             grid={j.first+0.5*j.speed*p.ramp,j.step,std::max(j.first+0.5*j.speed*p.ramp+j.step,j.last-0.5*j.speed*p.ramp-0.001)};
             check(grid.count()>=2 && grid.count()<10000,"invalid grid");
+            if(j.clocked){
+                check(j.min_dt>=.04125 && j.min_dt<=.1 && j.exposure>0 && j.exposure<=.010,
+                      "invalid timed capture parameters");
+                // Leave 2 ms for the servo transition in addition to the full exposure.
+                slots_due=1+int(std::floor((p.total-2*p.ramp-.0045-j.exposure)/j.min_dt));
+                check(slots_due>=2 && slots_due<10000,"invalid timed frame count");
+            }
         }
         ring.resize(j.slots);
         for(auto& f:ring){ f.a.create(j.h,j.w,CV_8UC1);f.b.create(j.h,j.w,CV_8UC1); }
@@ -166,7 +241,7 @@ struct Pipeline {
         meta.exceptions(std::ios::failbit|std::ios::badbit);
         cloud.open(out/"stream.bin",std::ios::binary);
         meta.open(out/"frames.csv");
-        meta<<std::setprecision(17)<<"trigger_index,t_trigger_mono,target_rad,motor_pos_rad,motor_vel_rad_s,feedback_mono,elapsed_s,block_id,left_ts_ns,right_ts_ns,points\n";
+        meta<<std::setprecision(17)<<"trigger_index,t_trigger_mono,target_rad,motor_pos_rad,motor_vel_rad_s,feedback_mono,elapsed_s,block_id,left_ts_ns,right_ts_ns,points,trigger_deadline_mono\n";
     }
     void fail(const char* msg){
         std::lock_guard<std::mutex> lk(err_mu);
@@ -185,7 +260,7 @@ struct Pipeline {
     static int tick_cb(void* ptr,double pos,double vel,double sample,double elapsed,double cmd,bool sweep,bool cruise){
         auto& p=*static_cast<Pipeline*>(ptr);
         if(p.failed)return -1;
-        if(!sweep || (!cruise && p.grid.next>0)){
+        if(!sweep || (!cruise && (p.grid.next>0 || p.launched))){
             if(p.lit)p.dark();
             return p.failed?-1:0;
         }
@@ -196,6 +271,16 @@ struct Pipeline {
         const double t=now();
         if(!cruise || t-p.lit_at<0.05)return 0;
         if(t-sample>0.045 || sample>t+0.002){std::fprintf(stderr,"stale feedback: t-sample=%.4f\n",t-sample);p.fail("stale feedback at trigger");return -1;}
+        if(p.j.clocked){
+            p.publish(pos,vel,sample,elapsed);
+            if(!p.launched){
+                p.launched=true;
+                p.request.time=t;
+                p.pending=true;
+                p.signal_trigger();
+            }
+            return p.failed?-1:0;
+        }
         // Bounded extrapolation to estimated mid-exposure. No assumption of arrival at a commanded angle.
         double goal;
         double predicted=pos+cmd*(t-sample+0.5*p.j.exposure);
@@ -308,7 +393,7 @@ struct Pipeline {
             cloud.flush();
             auto e=f.event;
             meta<<f.id<<','<<e.time<<','<<e.goal<<','<<e.pos<<','<<e.vel<<','<<e.sample<<','<<e.elapsed<<','
-                <<f.left.block_id<<','<<f.left.timestamp_ns<<','<<f.right.timestamp_ns<<','<<res.count<<'\n';
+                <<f.left.block_id<<','<<f.left.timestamp_ns<<','<<f.right.timestamp_ns<<','<<res.count<<','<<e.deadline<<'\n';
             lk.lock();++written;cv.notify_all();
         }
     }
@@ -361,7 +446,7 @@ int engine_progress(Pipeline* p,int* out){
 void engine_cancel(Pipeline* p){p->fail("stopped");}
 const char* engine_finish(Pipeline* p,int* missed){
     p->guarded(&Pipeline::finish);
-    if(p->live)*missed=p->grid.skipped+std::max(0,p->grid.count()-p->grid.next);
+    if(p->live)*missed=p->j.clocked?std::max(0,p->slots_due-p->fired.load()):p->grid.skipped+std::max(0,p->grid.count()-p->grid.next);
     return p->failed?p->message.c_str():nullptr;
 }
 void engine_free(Pipeline* p){delete p;}
