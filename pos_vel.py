@@ -35,9 +35,10 @@ def dump_cycles(path, trace):
 
 
 def run_position(driver, first, last, speed, bounds, duration, output, cancelled,
-                 hooks=None, approach=0.30):
+                 hooks=None, approach=0.05):
     from motor_driver import check_healthy
     lo, hi = bounds
+    approach = max(approach, speed)
     if not (lo <= first < last <= hi and hi-lo >= math.radians(5)
             and .01 <= speed <= .075 and speed <= approach <= min(.30,driver.vmax)
             and 0 < duration <= 1200 and -driver.pmax <= lo < hi <= driver.pmax):
@@ -65,6 +66,16 @@ def run_position(driver, first, last, speed, bounds, duration, output, cancelled
                 raise RuntimeError("Motor outside limits or voltage out of range")
             mode = int(driver.read_register_fresh(10))
             timeout = int(driver.read_register_fresh(9))
+            # Register responses share the feedback CAN ID. Refresh the status
+            # before cancellation checks and again after changing the mode.
+            def fresh_disabled():
+                fb = driver.poll_status()
+                check_healthy(fb, enabled=False, speed_limit=.25, max_temp=60)
+                if not (lo-.005 <= fb.pos <= hi+.005 and abs(fb.pos-initial.pos)<.005
+                        and abs(fb.unwrapped_pos-fb.pos)<.005):
+                    raise RuntimeError("Unexpected position during mode change")
+                return fb
+            fresh_disabled()
             engaged = False
             try:
                 if cancelled():
@@ -73,7 +84,10 @@ def run_position(driver, first, last, speed, bounds, duration, output, cancelled
                     driver.write_register_verified(9,4000)
                 if mode != 2:
                     driver.write_register_verified(10,2)
-                driver.send_pos_vel_command(initial.pos,0.)
+                hold = fresh_disabled()
+                if cancelled():
+                    raise InterruptedError("Cancelled before enable")
+                driver.send_pos_vel_command(hold.pos,0.)
                 engaged = True
                 status = driver.enable_and_wait(cancelled=cancelled,control_mode=2)
                 if status is None or cancelled():

@@ -1,6 +1,6 @@
 # V2 单程 POS_VEL
 
-在线扫描固定使用模式 2，沿时间轨迹每毫秒发送绝对位置和正速度上限。到起点的速度上限为 0.30 rad/s，扫描和终点保持使用扫描速度上限。电机内部增益保持原值。模式和看门狗只在 RAM 临时设置，收到失能确认后恢复。旧 MIT 模块保留给离线回归测试，V2 不提供 MIT 运动入口。
+在线扫描固定使用模式 2，沿时间轨迹每毫秒发送绝对位置和正速度上限。到起点的速度上限为 0.05 rad/s（扫描速度更高时与其相同），扫描和终点保持使用扫描速度上限。电机内部增益保持原值。模式和看门狗只在 RAM 临时设置，收到失能确认后恢复。旧 MIT 模块保留给离线回归测试，V2 不提供 MIT 运动入口。
 
 每个实扫目录的 motor_cycles.csv 使用 CLOCK_MONOTONIC。deadline_ns、wake_ns 是计划和实际唤醒时间，send_start_ns、send_end_ns 围住 SocketCAN send 调用，不能用于测量总线真实发帧时刻。feedback_ns 是主机读取反馈的循环时间。反馈序号重复表示沿用了上一条状态。target_rad 是发出的浮点位置，reference_rad_s 为轨迹速度，limit_rad_s 为模式 2 速度上限。actual_rad、velocity_rad_s、torque_nm 是最新反馈。skipped 是该行后跳过的周期数。周期缓存预分配，停机后写盘，进程遭强制终止时缓存可能丢失。
 

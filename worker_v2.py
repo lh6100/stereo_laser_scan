@@ -262,6 +262,7 @@ class Task:
         b=read(self.src/"reconstruct_summary.json")
         self.extra.pop("reconstruction",None)
         self.extra["source_integrity"]=self.extra.get("integrity")
+        self.missed=int(b.get("quality",{}).get("grid_missing",0))
         self.extra["source_triggers"]=self.extra.get("triggers_fired")
         self.n=int(self.extra["pairs_saved"])
         self.job.frames=self.n
@@ -346,7 +347,9 @@ class Task:
             finally:
                 missed = ct.c_int()
                 error = self.lib.engine_finish(ptr, ct.byref(missed))
-                self.missed = missed.value
+                # A second offline pass for epipolar alignment has no trigger grid.
+                if self.live:
+                    self.missed = missed.value
                 complete.set()
                 t.join()
                 self.lib.engine_progress(ptr, self.stats)
@@ -423,7 +426,7 @@ class Task:
             check(j.last > j.first, f"扫描区间无效: left={math.degrees(j.first):.2f}°, right={math.degrees(j.last):.2f}°")
             self.n=int((j.last-j.first)/j.step)+1
             mode,period="POS_VEL",.001
-            duration=(j.last-j.first)*2/j.speed+(bounds[1]-bounds[0])/.30+10
+            duration=(j.last-j.first)*2/j.speed+(bounds[1]-bounds[0])/.05+10
             with rig, GpioTrigger(128,.0003) as trigger:
                 self.roi=rig.roi_summary()
                 j.w,j.h=self.roi["width"],self.roi["height"]
@@ -534,7 +537,7 @@ class Task:
         stream.unlink()
         self.path.rename(self.final)
         self.send("done",f"完成 {w} 对，{len(data)} 点 · "+("需复核" if qc["flags"] else "已通过初筛"),True,
-                  progress_pct=100,last_integrity=integrity,quality=qc,points=len(data),queue_peak=live_q,
+                  triggers_fired=n,pairs_saved=w,progress_pct=100,last_integrity=integrity,quality=qc,points=len(data),queue_peak=live_q,
                   epipolar_dy_full_px=summary["epipolar_dy_full_px"],
                   measured_epipolar_dy_px=summary["measured_epipolar_dy_px"],
                   epipolar_dy_verified=summary["epipolar_dy_verified"],
