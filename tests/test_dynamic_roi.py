@@ -29,6 +29,11 @@ class TestDynamicRoi(unittest.TestCase):
         self.assertAlmostEqual(stats["t_trigger_mono"]["switch"]["max_error_us"],10.)
         self.assertEqual(stats["left_ts_ns"],stats["right_ts_ns"])
         with self.assertRaises(ValueError):roi.sequence(seq[::-1])
+        reverse=[dict(r,roi_stage=s["roi_stage"],left_offset_y=s["left_offset_y"],
+                      right_offset_y=s["right_offset_y"]) for r,s in zip(seq,seq[::-1])]
+        self.assertEqual([t["stage"] for t in roi.statistics(reverse,"reverse")["transitions"]],[2,1,0])
+        with self.assertRaises(ValueError):roi.sequence(seq,"reverse")
+        with self.assertRaises(ValueError):roi.sequence(reverse[:2]+reverse[4:],"reverse")
         seq[2]['right_offset_y']+=2
         with self.assertRaises(ValueError):roi.sequence(seq)
 

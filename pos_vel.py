@@ -56,6 +56,16 @@ def motor_period(mode, hz):
     return 1.0 / hz
 
 
+def select_sweep(requested,position,left,right):
+    """Select one pass using fresh feedback. Keep physical limits in ascending order."""
+    if requested not in ("auto","forward","reverse"):
+        raise ValueError("未知扫描方向")
+    if not all(map(math.isfinite,(position,left,right))) or not left<right:
+        raise ValueError("无效位置或扫描范围")
+    reverse=requested=="reverse" or (requested=="auto" and position>0.5*(left+right))
+    return (right,left,"reverse") if reverse else (left,right,"forward")
+
+
 def run_position(driver, first, last, speed, bounds, duration, output, cancelled,
                  hooks=None, approach=0.05, *, control_mode="POS_VEL", motor_hz=1000,mit_profile="off"):
     if control_mode not in ("POS_VEL", "MIT_RT", "MIT_RT_COUNT"):
@@ -68,7 +78,7 @@ def run_position(driver, first, last, speed, bounds, duration, output, cancelled
     from motor_driver import check_healthy
     lo, hi = bounds
     approach = max(approach, speed)
-    if not (lo <= first < last <= hi and hi-lo >= math.radians(5)
+    if not (lo <= first <= hi and lo <= last <= hi and first != last and hi-lo >= math.radians(5)
             and .01 <= speed <= .075 and speed <= approach <= min(.30,driver.vmax)
             and 0 < duration <= 1200 and -driver.pmax <= lo < hi <= driver.pmax):
         raise ValueError("Invalid motor trajectory or limits")

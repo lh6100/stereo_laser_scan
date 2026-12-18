@@ -50,20 +50,30 @@ struct Job {
     const RoiStage* stages;
     const int* replay_stages;
     int (*move_roi)(int);
-    int initial_stage,no_light;
+    int initial_stage,no_light,features;
 };
 struct Event {
     double time=0,goal=0,pos=0,vel=0,sample=0,elapsed=0,deadline=0,spacing_wait_us=0,gpio_write_us=0;
     int stage=0;
 };
 struct Frame {
+    uint32_t clipped_l=0,clipped_r=0;
     cv::Mat a,b;
     Event event;
     GigeFrameMeta left{},right{};
     int id=0,count=0;
     bool ready=false,saved=false;
     std::vector<float> result;
+    FrameFeatures features;
 };
+static uint32_t saturated(const cv::Mat& image){
+    uint32_t n=0;
+    for(int y=0;y<image.rows;y++){
+        const auto* line=image.ptr<uint8_t>(y);
+        for(int x=0;x<image.cols;x++)n+=line[x]==255;
+    }
+    return n;
+}
 static double now(){
     timespec t{}; clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec+t.tv_nsec*1e-9;
 }
@@ -209,7 +219,7 @@ struct Pipeline {
             if(i-consumed.load()>=int(events.size())-1){fail("timed event queue full");return;}
             Event e{};
             e.deadline=target*1e-9;
-            e.goal=grid.origin+j.speed*(.0025+i*j.min_dt+.5*j.exposure);
+            e.goal=grid.origin+grid.sign()*j.speed*(.0025+i*j.min_dt+.5*j.exposure);
             e.spacing_wait_us=(window.due-target)*.001;
             while(ns()<window.due){
                 if(stopping||failed||!lit)return;
@@ -251,11 +261,14 @@ struct Pipeline {
                 e.gpio_write_us=(previous-before)*.001;
             }
             e.stage=stage;
-            if(j.stages && i+1<slots_due && stage<3 && (retry || e.pos>=j.stages[stage+1].lower)){
+            const int next_stage=stage+grid.sign();
+            // The shared boundary is the lower edge of the higher numbered stage.
+            if(j.stages && i+1<slots_due && next_stage>=0 && next_stage<4 &&
+               (retry || (grid.sign()>0 ? e.pos>=j.stages[next_stage].lower : e.pos<j.stages[stage].lower))){
                 const int ticket=requested.load();
                 if(ticket>=int(moves.size())){level(j.pulse,false);fail("ROI ticket overflow");return;}
                 pending_move=&moves[ticket];
-                pending_move->stage=stage+1;
+                pending_move->stage=next_stage;
                 pending_move->edge=e.time;
                 pending_move->frame=i+1;
                 requested.store(ticket+1);
@@ -362,6 +375,10 @@ struct Pipeline {
         cv.notify_all();
     }
     std::ofstream cloud,meta;
+    std::ofstream peak_l,peak_r,pair_file,index_file;
+    template<class T> static void append(std::ofstream& file,const std::vector<T>& records){
+        if(!records.empty())file.write(reinterpret_cast<const char*>(records.data()),records.size()*sizeof(T));
+    }
     Hooks hooks{this,tick_cb,off_cb};
     explicit Pipeline(const Job& desc):j(desc),live(j.left!=nullptr),src(j.source),out(j.out) {
         check(j.w>0 && j.h>0 && j.w<=2448 && j.h<=2048 && j.rw==(j.stages?1024:j.h) && j.rh==j.w,"invalid geometry");
@@ -371,7 +388,10 @@ struct Pipeline {
         if(live){
             check(j.right && j.laser>=0 && j.pulse>=0 && j.step>0 && j.speed>0 && j.min_dt>0,"invalid capture");
             Profile p(j.first,j.last,j.speed);
-            grid={j.first+0.5*j.speed*p.ramp,j.step,std::max(j.first+0.5*j.speed*p.ramp+j.step,j.last-0.5*j.speed*p.ramp-0.001)};
+            check(std::isfinite(j.first) && std::isfinite(j.last) && j.first!=j.last,"invalid sweep");
+            const int dir=j.last>j.first ? 1 : -1;
+            const double origin=j.first+.5*p.v*p.ramp;
+            grid={origin,dir*j.step,dir*std::max(dir*origin+j.step,dir*j.last-.5*j.speed*p.ramp-.001)};
             check(grid.count()>=2 && grid.count()<10000,"invalid grid");
             if(j.clocked){
                 check(j.min_dt>=(j.stages?1./60:.0175) && j.min_dt<=.1 && j.exposure>0 && j.exposure<=.010,
@@ -393,9 +413,19 @@ struct Pipeline {
         cloud.exceptions(std::ios::failbit|std::ios::badbit);
         meta.exceptions(std::ios::failbit|std::ios::badbit);
         cloud.open(out/"stream.bin",std::ios::binary);
+        if(j.features){
+            check(!j.cache_mode && !j.no_light,"incompatible subpixel feature mode");
+            auto open=[this](std::ofstream& f,const char* name){
+                f.exceptions(std::ios::badbit|std::ios::failbit);
+                f.open(out/name,std::ios::binary);
+            };
+            open(peak_l,"peaks_l.bin");open(peak_r,"peaks_r.bin");
+            open(pair_file,"matches.bin");open(index_file,"feature_counts.bin");
+        }
         meta.open(out/"frames.csv");
         meta<<std::setprecision(17)<<"trigger_index,t_trigger_mono,target_rad,motor_pos_rad,motor_vel_rad_s,feedback_mono,elapsed_s,block_id,left_ts_ns,right_ts_ns,points,trigger_deadline_mono,spacing_wait_us,gpio_write_us";
         if(j.stages)meta<<",roi_stage,left_offset_y,right_offset_y";
+        meta<<",clipped_l,clipped_r";
         meta<<'\n';
     }
     void fail(const char* msg){
@@ -633,6 +663,11 @@ struct Pipeline {
             }
             const auto loaded=now();
             const U8 *left=f.a.data,*right=f.b.data;
+            // During cached realignment, retain the original capture's counters.
+            if(j.cache_mode!=2){
+                f.clipped_l=saturated(f.a);
+                f.clipped_r=saturated(f.b);
+            }
             int s=f.event.stage;
             auto* m=j.stages?j.stages+s:nullptr;
             const U8* bl=m?backgrounds[s][0].data:j.bg_l;
@@ -647,9 +682,10 @@ struct Pipeline {
             }
             ReconBatchItemC pair{left,right,j.w,j.h,j.w,j.w,j.h,j.w};
             float* cache=j.cache_mode?j.peaks+size_t(f.id-1)*j.rh*7:nullptr;
-            f.count=j.no_light?0:stereo_recon_into(ws.get(),&pair,m?m->l1:j.l1,m?m->l2:j.l2,
+            f.count=j.no_light?0:stereo_recon_into_features(ws.get(),&pair,m?m->l1:j.l1,m?m->l2:j.l2,
                 m?m->r1:j.r1,m?m->r2:j.r2,m?m->vl:j.vl,m?m->vr:j.vr,j.rw,j.rh,
-                m?m->q:j.q,j.cfg,f.result.data(),cache,j.cache_mode);
+                m?m->q:j.q,j.cfg,f.result.data(),cache,j.cache_mode,j.features?&f.features:nullptr,
+                f.a.data,f.b.data);
             check(f.count>=0 && f.count<=j.rh,"invalid reconstruction result");
             const auto end=now();
             lk.lock();decode_s+=loaded-begin;compute_s+=end-loaded;
@@ -666,11 +702,19 @@ struct Pipeline {
             auto& f=ring[written%j.slots];lk.unlock();
             const auto start=now();
             if(f.count)cloud.write(reinterpret_cast<const char*>(f.result.data()),size_t(f.count)*16);
+            if(j.features){
+                const auto& v=f.features;
+                check(v.matches.size()==size_t(f.count),"feature point count mismatch");
+                append(peak_l,v.left);append(peak_r,v.right);append(pair_file,v.matches);
+                uint32_t counts[]={uint32_t(v.left.size()),uint32_t(v.right.size()),uint32_t(v.matches.size())};
+                index_file.write(reinterpret_cast<const char*>(counts),sizeof(counts));
+            }
             cloud.flush();
             auto e=f.event;
             meta<<f.id<<','<<e.time<<','<<e.goal<<','<<e.pos<<','<<e.vel<<','<<e.sample<<','<<e.elapsed<<','
                 <<f.left.block_id<<','<<f.left.timestamp_ns<<','<<f.right.timestamp_ns<<','<<f.count<<','<<e.deadline<<','<<e.spacing_wait_us<<','<<e.gpio_write_us;
             if(j.stages)meta<<','<<e.stage<<','<<f.left.offset_y<<','<<f.right.offset_y;
+            meta<<','<<f.clipped_l<<','<<f.clipped_r;
             meta<<'\n';
             meta.flush();
             const auto end=now();
@@ -731,6 +775,7 @@ struct Pipeline {
     void finish(){
         dark();join();
         cloud.close();meta.close();
+        if(j.features){peak_l.close();peak_r.close();pair_file.close();index_file.close();}
         check(!save_png() || save_done==written,"image writer count mismatch");
         if(live){
             for(auto h:{j.left,j.right}){
@@ -746,6 +791,7 @@ struct Pipeline {
 using v2::Pipeline;
 static thread_local std::string init_error;
 extern "C" {
+int engine_profile_abi(){return sizeof(ReconConfigC)*1000+sizeof(StripeFeature);}
 const char* engine_init_error(){return init_error.c_str();}
 size_t engine_job_size(){return sizeof(v2::Job);}
 Pipeline* engine_start(v2::Job* j){
@@ -758,6 +804,11 @@ int engine_progress(Pipeline* p,int* out){
     out[0]=p->fired;out[1]=p->written;out[2]=p->max_used;return p->failed;
 }
 void engine_cancel(Pipeline* p){p->fail("stopped");}
+// Only completed, validated immutable bank entries may be read by video consumers.
+int engine_received(Pipeline* p){
+    std::lock_guard<std::mutex> lock(p->mu);
+    return p->produced;
+}
 int engine_png_pairs(Pipeline* p){
     std::lock_guard<std::mutex> lock(p->mu);
     return p->save_done;

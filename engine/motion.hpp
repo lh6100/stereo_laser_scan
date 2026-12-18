@@ -8,8 +8,8 @@ namespace v2 {
 struct Profile {
     double start, end, v, ramp, total;
     Profile(double a, double b, double speed, double rise=0.35)
-        : start(a),end(b),v(speed),ramp(std::min(rise,(b-a)/(2*speed))),
-          total((b-a)/speed+ramp) {}
+        : start(a),end(b),v(b<a ? -speed : speed),ramp(std::min(rise,std::abs(b-a)/(2*speed))),
+          total(std::abs(b-a)/speed+ramp) {}
     double offset(double s) const {return v*ramp*s*s*s*(1-0.5*s);}
     void sample(double t,double& x,double& speed,bool& cruise) const {
         t=std::clamp(t,0.0,total);
@@ -29,10 +29,10 @@ struct CountRamp {
     int code = -1;
     CountRamp(double speed, double period, double pmax)
         : increment(std::llround(speed*period*65535/(2*pmax)*scale)) {}
-    int tick(int initial) {
+    int tick(int initial,int direction=1) {
         if (code < 0) { code = initial; return code; }
         phase += increment;
-        if (phase >= scale) { phase -= scale; ++code; }
+        if (phase >= scale) { phase -= scale; code+=direction; }
         return code;
     }
 };
@@ -53,12 +53,13 @@ struct EdgeWindow {
 struct Grid {
     double origin=0,step=0,limit=0;
     int next=0,skipped=0;
+    int sign()const{return step<0?-1:1;}
     double target()const{return origin+next*step;}
     int count()const{return int(std::floor((limit-origin)/step+1e-9))+1;}
     // Use an absolute grid. Never burst multiple triggers on the same sample.
     bool cross(double angle, bool ready, double& goal){
-        if(!ready || next>=count() || angle+1e-12<target())return false;
-        int reached=std::min(count()-1,int(std::floor((angle-origin+1e-12)/step)));
+        if(!ready || next>=count() || sign()*(angle-target()) < -1e-12)return false;
+        int reached=std::min(count()-1,int(std::floor((angle-origin+sign()*1e-12)/step)));
         skipped+=std::max(0,reached-next);
         next=std::max(next,reached);
         goal=target();++next;

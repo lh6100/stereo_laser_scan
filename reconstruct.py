@@ -34,6 +34,8 @@ class _ReconConfigC(ct.Structure):
         ("z_min_m", ct.c_float),
         ("z_max_m", ct.c_float),
         ("k1d", ct.c_float * 5),
+        ("subpixel_method",ct.c_int32),
+        ("quality_matching",ct.c_int32),
     ]
 
 
@@ -72,6 +74,8 @@ def use_native_recon_backend() -> bool:
 def _load_recon_library():
     lib_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "libstereo_reconstruct.so")
     lib = ct.CDLL(lib_path)
+    if lib.stereo_profile_abi()!=ct.sizeof(_ReconConfigC)*1000+44:
+        raise RuntimeError("请重新编译亚像素重建库")
     lib.stereo_recon_ws_create.argtypes = [ct.c_int32, ct.c_int32]
     lib.stereo_recon_ws_create.restype = ct.c_void_p
     lib.stereo_recon_ws_destroy.argtypes = [ct.c_void_p]
@@ -111,6 +115,16 @@ def _load_recon_library():
     return lib
 
 
+SUBPIXEL_METHODS=("legacy","adaptive","normal","gaussian")
+
+
+def validate_profile(p):
+    if p.get("subpixel_method","legacy") not in SUBPIXEL_METHODS:
+        raise ValueError("未知亚像素提取方法")
+    if type(p.get("quality_matching",False)) is not bool:
+        raise ValueError("匹配评分开关必须为布尔值")
+
+
 @dataclass
 class LaserExtractConfig:
     """Parameters controlling laser stripe extraction and stereo triangulation."""
@@ -127,6 +141,11 @@ class LaserExtractConfig:
     max_step_disp_per_row: float = 5.0  # Full-res px disparity slope per row (auto-scaled for binning)
     epipolar_dy_px: Optional[float] = None  # Full-res vertical shift (R - L); None = auto-estimate
     voxel_size_m: float = 0.0
+    subpixel_method: str = "legacy"
+    quality_matching: bool = False
+
+    def __post_init__(self):
+        validate_profile(vars(self))
 
 
 def z_to_turbo_rgb(z: np.ndarray, z_lo: Optional[float] = None, z_hi: Optional[float] = None) -> np.ndarray:
@@ -518,14 +537,32 @@ class StereoReconstructor:
     def _update_bundle_dy(self, b: Dict[str, Any]) -> None:
         """Update effective right-camera maps in bundle `b` for current `_dy_full_px`."""
         dy = self._dy_full_px * b["scale_y"]
-        if abs(dy) < 0.05:
+        if abs(dy) < 1e-7:
+            b["valid_r_u8_eff"] = b["valid_r_u8"]
+            b["map_r1_eff"] = b["map_r1"]
             b["map_r2_eff"] = b["map_r2"]
             b["raw_r1_eff"] = b["raw_r1"]
             b["raw_r2_eff"] = b["raw_r2"]
         else:
-            map_r2_eff = b["map_r2"] + np.float32(dy)
-            b["map_r2_eff"] = map_r2_eff
-            raw_rx, raw_ry = _unrotate_maps(b["map_r1"], map_r2_eff, self.rotate_right, b["raw_r_size"])
+            # dy is measured on the rectified grid. Evaluate both inverse maps
+            # at (x,y+dy) before undoing the sensor rotation, including lens distortion.
+            h = b["map_r2"].shape[0]
+            k = int(np.floor(dy))
+            a = dy - k
+            j = k + int(a > 0)
+            start, end = max(0,-k), min(h,h-j)
+            if start >= end:
+                raise ValueError("dy exceeds rectified height")
+            lo, hi = slice(start+k,end+k), slice(start+j,end+j)
+            for name in ("map_r1", "map_r2"):
+                src = b[name]
+                dst = np.full_like(src, -100)
+                dst[start:end] = cv2.addWeighted(src[lo], 1-a, src[hi], a, 0)
+                b[name+"_eff"] = dst
+            mask = b["valid_r_u8"]
+            b["valid_r_u8_eff"] = np.zeros_like(mask)
+            b["valid_r_u8_eff"][start:end] = mask[lo] & mask[hi]
+            raw_rx, raw_ry = _unrotate_maps(b["map_r1_eff"], b["map_r2_eff"], self.rotate_right, b["raw_r_size"])
             r1_fp, r2_fp = cv2.convertMaps(raw_rx, raw_ry, cv2.CV_16SC2)
             b["raw_r1_eff"] = np.ascontiguousarray(r1_fp, dtype=np.int16)
             b["raw_r2_eff"] = np.ascontiguousarray(r2_fp, dtype=np.uint16)
@@ -557,6 +594,7 @@ class StereoReconstructor:
             float(self.cfg.z_min_m),
             float(self.cfg.z_max_m),
             (ct.c_float * 5)(*[float(v) for v in k5]),
+            SUBPIXEL_METHODS.index(self.cfg.subpixel_method),int(self.cfg.quality_matching),
         )
 
     @staticmethod
@@ -573,16 +611,19 @@ class StereoReconstructor:
         max_shift_full: int = 40,
         roi: Optional[Dict[str, Any]] = None,
         diagnostics: Optional[Dict[str, Any]] = None,
+        rectified_bundle: Optional[Dict[str, Any]] = None,
     ) -> float:
         """Estimate global vertical epipolar misalignment (y_R - y_L in full-res px) across sample pairs."""
         if diagnostics is not None:
             diagnostics.update(verified=False, reason="no_pairs", valid_frames=0)
         if not pairs:
             return 0.0
-        rot_l0 = apply_rotation(pairs[0][0], self.rotate_left)
-        bundle = self.get_bundle((rot_l0.shape[1], rot_l0.shape[0]), roi=roi)
-        h = rot_l0.shape[0]
+        bundle = rectified_bundle
+        if bundle is None:
+            rot_l0 = apply_rotation(pairs[0][0], self.rotate_left)
+            bundle = self.get_bundle((rot_l0.shape[1], rot_l0.shape[0]), roi=roi)
         rw, rh = bundle["size"]
+        h = rh
         scale_y = bundle["scale_y"]
         max_s = max(4, int(round(max_shift_full * scale_y)))
         shifts = list(range(-max_s, max_s + 1))
@@ -607,6 +648,8 @@ class StereoReconstructor:
                 xl_mat = np.full((n, rh), np.nan, dtype=np.float32)
                 xr_mat = np.full((n, rh), np.nan, dtype=np.float32)
                 rcfg = self._build_native_config(bundle)
+                # Compare stripe estimators using one fixed epipolar reference.
+                rcfg.subpixel_method=rcfg.quality_matching=0
                 rc = lib.stereo_recon_dy_features(
                     items, n,
                     bundle["raw_l1"].ctypes.data_as(ct.POINTER(ct.c_int16)),
@@ -839,7 +882,7 @@ class StereoReconstructor:
                     bundle["raw_r1_eff"].ctypes.data_as(ct.POINTER(ct.c_int16)),
                     bundle["raw_r2_eff"].ctypes.data_as(ct.POINTER(ct.c_uint16)),
                     bundle["valid_l_u8"].ctypes.data_as(ct.POINTER(ct.c_uint8)),
-                    bundle["valid_r_u8"].ctypes.data_as(ct.POINTER(ct.c_uint8)),
+                    bundle["valid_r_u8_eff"].ctypes.data_as(ct.POINTER(ct.c_uint8)),
                     rw, rh,
                     bundle["Q"].ctypes.data_as(ct.POINTER(ct.c_double)),
                     ct.byref(rcfg),
@@ -854,12 +897,14 @@ class StereoReconstructor:
             except Exception:
                 pass
 
+        if self.cfg.subpixel_method!="legacy" or self.cfg.quality_matching:
+            raise RuntimeError("所选亚像素算法需要新版 C++ 重建库")
         # Fixed-point CV_16SC2 remap fused with sensor unrotation (zero intermediate rotate copy)
         rect_l = cv2.remap(img_l_raw, bundle["raw_l1"], bundle["raw_l2"], cv2.INTER_LINEAR)
         rect_r = cv2.remap(img_r_raw, bundle["raw_r1_eff"], bundle["raw_r2_eff"], cv2.INTER_LINEAR)
 
         peaks_l = _extract_row_peaks(rect_l, bundle["valid_l"], self.cfg, radius=bundle["radius"])
-        peaks_r = _extract_row_peaks(rect_r, bundle["valid_r"], self.cfg, radius=bundle["radius"])
+        peaks_r = _extract_row_peaks(rect_r, bundle["valid_r_u8_eff"].view(np.bool_), self.cfg, radius=bundle["radius"])
 
         rows_cands: List[Tuple[int, List[Tuple[float, float, float, float]]]] = []
         disp_min, disp_max = bundle["disp_min"], bundle["disp_max"]
@@ -1023,7 +1068,7 @@ class StereoReconstructor:
                     bundle["raw_r1_eff"].ctypes.data_as(ct.POINTER(ct.c_int16)),
                     bundle["raw_r2_eff"].ctypes.data_as(ct.POINTER(ct.c_uint16)),
                     bundle["valid_l_u8"].ctypes.data_as(ct.POINTER(ct.c_uint8)),
-                    bundle["valid_r_u8"].ctypes.data_as(ct.POINTER(ct.c_uint8)),
+                    bundle["valid_r_u8_eff"].ctypes.data_as(ct.POINTER(ct.c_uint8)),
                     rw, rh,
                     bundle["Q"].ctypes.data_as(ct.POINTER(ct.c_double)),
                     ct.byref(rcfg),

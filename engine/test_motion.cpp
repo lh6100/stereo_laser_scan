@@ -5,6 +5,28 @@
 #include <cstdio>
 int main(){
     {
+    v2::Profile forward(-.897803,-.372511,.038),reverse(-.372511,-.897803,.038);
+    v2::CountRamp counts(.038,.001,12.5);
+    assert(forward.total==reverse.total);
+    int last=31000;
+    for(int i=0;i<=15000;i++){
+        double a,b,x,y;bool c,d;
+        forward.sample(i*.001,a,x,c);
+        reverse.sample(i*.001,b,y,d);
+        assert(c==d && std::abs(a+b+1.270314)<1e-10 && x==-y && y<=0);
+        assert(b>=-.897803 && b<=-.372511);
+        int code=counts.tick(31000,-1);
+        assert(code<=last && code>=last-1);last=code;
+    }
+    assert(last==31000-int(15*.038*65535/25));
+    v2::Grid g{-.4,-.01,-.6};
+    double goal;
+    assert(g.count()==21 && !g.cross(-.399,true,goal));
+    assert(g.cross(-.4,true,goal) && goal==-.4);
+    assert(!g.cross(-.42,false,goal));
+    assert(g.cross(-.42,true,goal) && g.skipped==1 && std::abs(goal+.42)<1e-9);
+    }
+    {
     v2::FeedbackRing ring;
     v2::FeedbackSample s;
     assert(!ring.latest(s));

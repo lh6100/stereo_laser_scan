@@ -338,7 +338,7 @@ int run_loop(int can_fd, int report_fd, const Config& config, Feedback feedback,
                 }
                 frame = servo_frame(config, position, path.velocity(), ff);
                 int code = (frame.data[0] << 8) | frame.data[1];
-                if (fixed && path.scanning) code = count.tick(code);
+                if (fixed && path.scanning) code = count.tick(code,config.right<config.left?-1:1);
                 // Both edge setpoints must be representable inside the software limits.
                 const double scale = 65535 / (2*config.pmax);
                 const int low = std::ceil((config.lower+config.pmax)*scale);
@@ -399,7 +399,7 @@ int run_loop(int can_fd, int report_fd, const Config& config, Feedback feedback,
     }
 }
 
-bool valid(const Config& config) {
+bool valid(const Config& config, bool bidirectional=false) {
     const double numbers[] = {
         config.left, config.right, config.speed, config.approach, config.dwell,
         config.duration, config.period, config.kp, config.kd, config.pmax,
@@ -409,7 +409,8 @@ bool valid(const Config& config) {
     return std::all_of(std::begin(numbers), std::end(numbers),
                        [](double value) { return std::isfinite(value); })
         && config.pmax > 0 && config.vmax > 0 && config.tmax > 0
-        && config.left >= -config.pmax && config.right <= config.pmax && config.left < config.right
+        && std::abs(config.left)<=config.pmax && std::abs(config.right)<=config.pmax
+        && (config.left < config.right || (bidirectional && config.left > config.right))
         && config.speed > 0 && config.approach >= config.speed && config.approach <= config.vmax
         && config.dwell >= 0 && config.duration > 0 && config.period >= 0.001 && config.period <= 0.05
         && config.kp >= 0 && config.kp <= 500 && config.kd >= 0 && config.kd <= 5
@@ -461,8 +462,8 @@ static int traced_motion(bool mit, bool fixed, int can_fd, int report_fd, const 
                              const Feedback* initial, Timing* timing, v2::Hooks* h, Trace* trace, const Ripple* ripple=nullptr) {
     *timing = {};
     if (!trace || !trace->rows || !trace->capacity || trace->count ||
-        !config->use_limits || !valid(*config) || config->left < config->lower ||
-        config->right > config->upper || initial->status != 1 ||
+        !config->use_limits || !valid(*config,true) || std::min(config->left,config->right) < config->lower ||
+        std::max(config->left,config->right) > config->upper || (ripple && config->left>config->right) || initial->status != 1 ||
         !std::isfinite(initial->position) || !std::isfinite(initial->unwrapped) ||
         !std::isfinite(initial->timestamp)) return -1;
     const bool allowed_period = config->period == 0.001 ||

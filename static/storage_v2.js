@@ -6,9 +6,10 @@
   const hints = {
     research: '保留左右原图、测量及结果点云、日志和参数。',
     standard: '重建后移除原图，保留测量及结果点云、日志和参数。无法回放原图。',
+    features: '保留左右亚像素候选、匹配、原始三维点和日志。成功后移除原图，可重新匹配，无法重新提取条纹。',
     compact: '只保留最终点云、参数和质量摘要。无法回放原图、分析逐帧日志或参与测量点云融合。'
   };
-  const names = {research:'科研',standard:'标准',compact:'精简',legacy:'历史',recovered:'部分恢复'};
+  const names = {research:'科研',standard:'标准',features:'亚像素特征',compact:'精简',legacy:'历史',recovered:'部分恢复'};
   const size = n => n >= 2**30 ? (n / 2**30).toFixed(2)+' GiB' :
     n >= 2**20 ? (n / 2**20).toFixed(1)+' MiB' : Math.ceil(n/1024)+' KiB';
   let seq=0, timer, rows=[], visible=[], working=false;
@@ -34,7 +35,7 @@
     el('modeHint').textContent=hints[mode];
     el('modeHint').classList.toggle('disk-warning',mode!=='research');
     const q=new URLSearchParams();
-    for (const key of ['save_mode','camera_mode','trigger_mode','exposure_us','left_deg','right_deg','speed_rad_s','step_deg','center_mode'])
+    for (const key of ['scan_video','save_mode','camera_mode','trigger_mode','exposure_us','left_deg','right_deg','speed_rad_s','step_deg','center_mode'])
       q.set(key,el(key).value);
     try {
       const {disk,estimate:e,auto}=await get(api+'?'+q);

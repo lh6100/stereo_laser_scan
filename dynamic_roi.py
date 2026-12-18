@@ -25,37 +25,52 @@ def initial(angle):
         raise ValueError("动态 ROI 超出已标定角度范围")
     return sum(angle>=p[0] for p in PLAN[1:])
 
-def sequence(rows):
+def sequence(rows,direction="forward"):
+    if direction not in ("forward","reverse"):
+        raise ValueError("需要实际扫描方向")
+    step=1 if direction=="forward" else -1
     ids=[]
     for row in rows:
         s=int(row["roi_stage"])
         if not 0<=s<len(PLAN) or (int(row["left_offset_y"]),int(row["right_offset_y"]))!=PLAN[s][1:3]:
             raise ValueError("动态 ROI 帧记录与窗口表不匹配")
-        if ids and s-ids[-1] not in (0,1):
+        if ids and s-ids[-1] not in (0,step):
             raise ValueError("动态 ROI 段序异常")
         ids.append(s)
     return np.array(ids,np.int32)
 
+def crop_bundle(bundle, index, effective=False):
+    """Share the native ROI coordinate system with uncorrected dy sampling."""
+    _,left,right,x=PLAN[index]
+    cut=np.s_[:,x:x+1024]
+    q=bundle["Q"].copy()
+    q[:,3]+=x*q[:,0]
+    out=dict(bundle,Q=q,size=(1024,bundle["raw_l1"].shape[0]))
+    for side,y in (("l",left),("r",right)):
+        suffix="_eff" if effective and side=="r" else ""
+        prefix="raw_"+side
+        src=bundle[prefix+"1"+suffix][cut].copy()
+        src[:,:,1]-=y
+        out[prefix+"1"]=src
+        out[prefix+"2"]=bundle[prefix+"2"+suffix][cut].copy()
+        key="valid_"+side+"_u8"
+        valid=bundle.get(key+suffix,bundle[key])[cut].copy()
+        valid[(src[:,:,1]<4)|(src[:,:,1]>=507)]=0
+        out[key]=valid
+        out["valid_"+side]=valid.view(np.bool_)
+    return out
+
+
 def maps(bundle):
-    """Crop a common rectified grid. X shift cancels in disparity but not in Q."""
-    stages=(Stage*4)()
+    stages=(Stage*len(PLAN))()
     arrays=[]
-    for stage,(angle,left,right,x) in zip(stages,PLAN):
-        stage.lower,stage.left,stage.right=angle,left,right
-        cut=np.s_[:,x:x+1024]
-        q=bundle["Q"].copy()
-        q[:,3]+=x*q[:,0]
-        arrays.append(q)
-        stage.q=q.ctypes.data
-        for side,y,suffix in (("l",left,""),("r",right,"_eff")):
-            src=bundle["raw_"+side+"1"+suffix][cut].copy()
-            src[:,:,1]-=y
-            frac=bundle["raw_"+side+"2"+suffix][cut].copy()
-            valid=bundle["valid_"+side+"_u8"][cut].copy()
-            valid[(src[:,:,1]<4)|(src[:,:,1]>=507)]=0
-            arrays.extend([src,frac,valid])
-            for key,v in ((side+"1",src),(side+"2",frac),("v"+side,valid)):
-                setattr(stage,key,v.ctypes.data)
+    for i,stage in enumerate(stages):
+        stage.lower,stage.left,stage.right=PLAN[i][:3]
+        b=crop_bundle(bundle,i,effective=True)
+        for field,key in zip(("q","l1","l2","vl","r1","r2","vr"),
+                             ("Q","raw_l1","raw_l2","valid_l_u8","raw_r1","raw_r2","valid_r_u8")):
+            arrays.append(b[key])
+            setattr(stage,field,b[key].ctypes.data)
     return stages,arrays
 
 class Switcher:
@@ -84,8 +99,8 @@ class Switcher:
     def close(self):
         self.pool.shutdown(wait=True)
 
-def statistics(rows):
-    stages=sequence(rows)
+def statistics(rows,direction="forward"):
+    stages=sequence(rows,direction)
     changes=np.diff(stages)!=0
     out={"pairs":len(rows),"switches":int(changes.sum()),"transitions":[]}
     for key,scale in (("t_trigger_mono",1e6),("left_ts_ns",.001),("right_ts_ns",.001)):

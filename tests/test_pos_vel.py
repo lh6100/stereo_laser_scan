@@ -6,7 +6,18 @@ from unittest import TestCase
 from unittest.mock import MagicMock, patch
 import tempfile
 
-from pos_vel import run_position
+from pos_vel import run_position, select_sweep
+
+
+class TestSweep(TestCase):
+    def test_select_from_feedback(self):
+        lo,hi=-.897803,-.372511
+        for p,mode in [(lo,"forward"),(hi,"reverse"),(-.45,"reverse"),((lo+hi)/2,"forward")]:
+            self.assertEqual(select_sweep("auto",p,lo,hi)[2],mode)
+            self.assertEqual(select_sweep("reverse",p,lo,hi),(hi,lo,"reverse"))
+            self.assertEqual(select_sweep("forward",p,lo,hi),(lo,hi,"forward"))
+        for args in [("both",lo,lo,hi),("auto",float("nan"),lo,hi),("reverse",hi,hi,lo)]:
+            with self.assertRaises(ValueError):select_sweep(*args)
 
 
 class TestPosition(TestCase):

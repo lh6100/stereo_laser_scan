@@ -126,8 +126,9 @@ class TestV2(unittest.TestCase):
     @unittest.skipUnless(os.getenv("STEREO_TEST_TIME_RT")=="1", "requires CPU 6 and FIFO 30")
     def test_timed_trigger(self):
         for period in (.0175,.0225,.04125,.044):
-            with self.subTest(period=period):
-                self.test_control_to_camera_to_storage("MIT_RT",timed=period)
+            for reverse in (False, True):
+                with self.subTest(period=period,reverse=reverse):
+                    self.test_control_to_camera_to_storage("MIT_RT",timed=period,reverse=reverse)
 
     def test_frequency_selection(self):
         from pos_vel import motor_period
@@ -147,7 +148,12 @@ class TestV2(unittest.TestCase):
     def test_memory_and_async_png(self):
         self.test_control_to_camera_to_storage("MIT_RT",bank="png")
 
-    def test_control_to_camera_to_storage(self,position=False,timed=False,hz=1000,bank=False):
+    def test_reverse_capture(self):
+        for mode in ("MIT_RT","MIT_RT_COUNT",True):
+            with self.subTest(mode=mode):
+                self.test_control_to_camera_to_storage(mode,bank=True,reverse=True)
+
+    def test_control_to_camera_to_storage(self,position=False,timed=False,hz=1000,bank=False,reverse=False):
         from pos_vel import motor_period
         from motor_driver import Telemetry
         lib=library()
@@ -161,6 +167,7 @@ class TestV2(unittest.TestCase):
             cam.start_acquisition()
         j=Job(w=40,h=30,rw=30,rh=40,slots=6,workers=2,out=os.fsencode(root),source=b"",
               step=.0015,min_dt=.02,first=-.01,last=.020,speed=.025,exposure=.001)
+        if reverse:j.last=-.04
         raw=np.zeros((129,2,30,40),np.uint8)
         black=np.full((30,40),8,np.uint8)
         j.bg_l=j.bg_r=black.ctypes.data
@@ -238,7 +245,7 @@ class TestV2(unittest.TestCase):
                         self.assertEqual(wire,[round((r.target_rad+12.5)*65535/25) for r in rows])
                         if path.fixed_count:
                             codes=[p for p,r in zip(wire,rows) if r.cruise]
-                            self.assertEqual(set(b-a for a,b in zip(codes,codes[1:])),{0,1})
+                            self.assertEqual(set(b-a for a,b in zip(codes,codes[1:])),{0,-1 if reverse else 1})
                     self.assertEqual(sum(r.skipped for r in rows),path.native_timing["missed"])
                     self.assertTrue(all(r.sent and r.send_end_ns>=r.send_start_ns>=r.wake_ns for r in rows))
                 self.assertEqual(path.native_timing['target_hz'],hz)
@@ -250,6 +257,9 @@ class TestV2(unittest.TestCase):
                 self.assertFalse(lib.engine_progress(ptr,stats))
                 self.assertGreater(stats[0],10)
                 self.assertEqual(stats[0],stats[1])
+                if reverse:
+                    goals=np.genfromtxt(root/"frames.csv",names=True,delimiter=",")["target_rad"]
+                    self.assertTrue(np.all(np.diff(goals)<0))
                 if timed:
                     rows=np.genfromtxt(root/"frames.csv",names=True,delimiter=",")
                     self.assertEqual(len(rows),1+int((.85-.0045-.001)/timed))

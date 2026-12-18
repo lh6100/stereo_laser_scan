@@ -195,11 +195,39 @@
         <select id="save_mode">
           <option value="research">科研模式 · 保留原图，可再次重建</option>
           <option value="standard">标准模式 · 点云、日志和参数</option>
+          <option value="features">亚像素特征 · 双目候选、匹配和测量点云</option>
           <option value="compact">精简模式 · 最终点云和参数</option>
         </select>
       </label>
       <div class="disk-muted" id="modeHint"></div>
+      <label>诊断视频 · RK3588S 硬编码
+        <select id="scan_video">
+          <option value="off" selected>关闭（默认）</option>
+          <option value="both">双目 H.265 录像 + H.264 实时预览</option>
+          <option value="preview">仅实时预览</option>
+          <option value="record">仅双目录像</option>
+        </select>
+      </label>
+      <div class="disk-muted">按需开启，刷新后关闭。视频会占用计算资源，重建始终使用原始 Mono8。</div>
       <div id="diskEstimate"></div>
+    </div>
+    <div class="card" id="profileCard">
+      <h2>亚像素提取</h2>
+      <label>条纹中心算法
+        <select id="subpixel_method">
+          <option value="legacy">固定窗口 · 平方灰度重心（原版）</option>
+          <option value="adaptive">自适应阈值与窗口 · 平方灰度重心</option>
+          <option value="normal">局部法向重心</option>
+          <option value="gaussian">高斯拟合 · 对数二次曲线</option>
+        </select>
+      </label>
+      <label style="margin-top:8px">左右匹配评分
+        <select id="profileMatcher">
+          <option value="legacy">原版 · 强度与亮度比</option>
+          <option value="quality">质量加权 · 线形、饱和与信噪比</option>
+        </select>
+      </label>
+      <div class="disk-muted" style="margin-top:8px">同时用于实扫和离线回放。局部法向或高斯拟合不可靠时回退到自适应重心。保存亚像素特征包可查看条纹质量和匹配置信度。</div>
     </div>
     <div class="card" style="border-color:#368b91">
       <h2>历史图像回放</h2>
@@ -208,6 +236,7 @@
         <label><input id="useBg" type="checkbox" style="width:auto"> 中值扣背景</label>
         <label><input id="zeroDy" type="checkbox" style="width:auto"> 垂直补偿置零</label>
       </div>
+      <label><input id="replayFeatures" type="checkbox" style="width:auto"> 同时保存亚像素特征包</label>
       <button class="btn-primary" id="runReplay" onclick="replayV2()" disabled>新建离线重建</button>
       <div class="mono" style="margin-top:4px;">默认自动估计并补偿 epipolar_dy</div>
     <div class="progress-wrap"><div class="progress-bar" id="progBar"></div></div>
@@ -217,7 +246,7 @@
         <div class="mono" id="roiReportBody" style="white-space:pre-wrap;line-height:1.7"></div>
       </details>
       <div id="integrityBanner" style="display:none;margin-top:6px;padding:6px 8px;border-radius:6px;font-size:12px;line-height:1.45;"></div>
-      <p id="v2Info" style="line-height:1.6;color:#8fced0">只读原图，结果另存。参数使用历史记录。</p>
+      <p id="v2Info" style="line-height:1.6;color:#8fced0">只读原图，结果另存。提取和匹配使用上方选项。</p>
     </div>
     <div id="hwCamera" class="card" hidden>
       <h2>1. 相机与激光参数</h2>
@@ -262,7 +291,7 @@
               <option value="combined">角度周期补偿 + 增加阻尼 · Kd 1.6</option>
             </select>
           </label>
-          <small>仅限本机 MIT_RT、0.038 rad/s、原安全限位全程。零位、负载或安装改变后请关闭。刷新页面后默认关闭。</small>
+          <small>仅限固定正向、MIT_RT、0.038 rad/s、原安全限位全程。零位、负载或安装改变后请关闭。刷新页面后默认关闭。</small>
         </div>
         <div id="customRoiBox" class="grid2" style="grid-column:span 2;display:none;background:#0d1219;border:1px solid var(--border);border-radius:6px;padding:6px 8px;">
           <label>传感器 ROI 宽 (激光线高度)
@@ -283,10 +312,25 @@
         <button class="btn-sm" onclick="setExp(800)">800us 激光</button>
         <button class="btn-sm" onclick="setExp(2000)">2ms</button>
         <button class="btn-sm" onclick="setExp(8000)">8ms</button>
-        <button class="btn-sm" onclick="setExp(9000)">9ms(推荐)</button>
-        <button class="btn-sm" onclick="setExp(25000)">25ms</button>
-        <button class="btn-sm" onclick="setExp(60000)">60ms</button>
+        <button class="btn-sm" onclick="setExp(9000)">9ms</button>
+        <button class="btn-sm" onclick="setExp(25000)">25ms 仅预览</button>
+        <button class="btn-sm" onclick="setExp(60000)">60ms 仅预览</button>
         <button class="btn-primary btn-sm" id="btnPreview" onclick="capturePreview()">单帧预览激光线</button>
+      </div>
+      <div style="background:#101e28;border:1px solid #305466;border-radius:8px;padding:12px;margin:10px 0" id="exposurePanel">
+        <strong>条纹曝光助手</strong>
+        <div class="disk-muted" style="margin:6px 0">新场景先选均衡。下方预设均为 0 dB，基于动态 ROI 60 fps 实测。换工件或调光圈后请重新测量。</div>
+        <div class="btn-row">
+          <button class="btn-sm" data-meter-us="6000">均衡 6 ms</button>
+          <button class="btn-sm" data-meter-us="4500">压高光 4.5 ms</button>
+          <button class="btn-sm" data-meter-us="9000">保暗部 9 ms</button>
+        </div>
+        <label style="margin-top:8px">下一次扫描的目标
+          <select id="meterGoal"><option value="balanced">均衡 · 兼顾覆盖</option><option value="highlights">压高光 · 允许暗部点数减少</option></select>
+        </label>
+        <div id="meterResult" class="mono" style="margin-top:8px;white-space:pre-line;line-height:1.7;overflow-wrap:anywhere"></div>
+        <button class="btn-sm btn-primary" style="margin-top:6px" id="useMeter" disabled>采用建议</button>
+        <div id="meterHint" class="disk-muted" aria-live="polite">仅填入曝光和增益，不会启动扫描或出光。</div>
       </div>
       <div style="background:#0d1219;border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-top:8px;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
@@ -339,8 +383,12 @@
         <label id="angleStepLabel">角度触发步长 (°)
           <input id="step_deg" type="number" value="0.10" min="0.02" max="10" step="0.01" />
         </label>
-        <label>扫描方式
-          <input id="scan_mode_label" type="text" value="单程（左 → 右）" readonly style="color:#79c0ff;" />
+        <label>扫描方向
+          <select id="scan_direction" onchange="syncTriggerMode()">
+            <option value="auto" selected>智能双向 · 就近起扫</option>
+            <option value="forward">固定正向 · 左 → 右</option>
+            <option value="reverse">固定反向 · 右 → 左</option>
+          </select>
         </label>
         <label>参考中心
           <select id="center_mode" onchange="onCenterModeChange()">
@@ -366,8 +414,17 @@
         <button class="btn-sm" onclick="setDensity('full_res', 0.038, 0.10)">全幅 5 MP</button>
       </div>
       <label><input id="darkRef" type="checkbox" checked style="width:auto"> 扫描前采集关光背景（推荐降噪）</label>
+      <small>每次只扫一程。智能模式启动时读取实际角度，从较近一端开始，结束后关光并失能。</small>
       <div class="btn-row">
-        <button class="btn-green" style="flex:1;" id="btnScan" onclick="startScan()">开始单程扫描 (左 → 右) 并重建点云</button>
+        <button class="btn-green" style="flex:1;" id="btnScan" onclick="startScan()">开始扫描并重建点云</button>
+      </div>
+      <div id="dualBox" hidden style="margin-top:12px;padding:12px;border:1px solid #345766;border-radius:8px">
+        <strong>双曝光往返 · 固定场景</strong>
+        <div class="disk-muted" style="line-height:1.65;margin:7px 0">
+          独立预设使用原限位，正向 4500 μs，反向 9000 μs，均为 0 dB。局部法向重心、原版匹配、置信度加权融合。60 fps · MIT_RT 1000 Hz · 0.038 rad/s。<br>
+          两程之间关光失能。保持工件静止，保留两份单程特征和独立融合结果，不保存原图。存在极线告警时仅供复核。
+        </div>
+        <button disabled class="btn-primary" id="btnDual" onclick="startScan(true)">关光往返验证（电机运动）</button>
       </div>
   
     </div>
@@ -576,7 +633,18 @@
       </div>
     </div>
 
-    <div class="preview-box">
+    <div id="scanLive" hidden style="background:#0c121a;border-top:1px solid var(--border);padding:7px 12px;">
+      <div style="display:flex;gap:14px;align-items:center;justify-content:center">
+        <video id="scanPlayer" muted playsinline autoplay style="max-height:22vh;max-width:72%;background:#05080b"></video>
+        <div class="mono" style="min-width:140px">
+          <strong style="color:#81dacf">双目实时预览</strong>
+          <div>上方左目 · 下方右目</div>
+          <div id="videoState" aria-live="polite"></div>
+          <button class="btn-sm" onclick="document.getElementById('scanPlayer').requestFullscreen()">全屏</button>
+        </div>
+      </div>
+    </div>
+    <div class="preview-box" id="stillBox">
       <img id="previewImg" alt="点击“单帧预览激光线”查看左右相机同步叠加效果" />
       <div id="previewMeta" class="mono" style="flex:1;">
         提示：开扫前先点击左侧 <strong>“单帧预览激光线”</strong>，确认激光线清晰、无大面积过曝，且绿点准确落在激光线上。
@@ -585,6 +653,7 @@
   </section>
 </div>
 
+<script src="/static/video_v2.js?v=1"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 let currentScanId = null;
@@ -1514,6 +1583,8 @@ async function loadCloud(scanId, keepView = false) {
   currentScanDyMeta = {
     dy: d.epipolar_dy_full_px,
     measured: d.measured_epipolar_dy_px,
+    diagnostics: d.epipolar_diagnostics,
+    profile: d.profile_summary,
     verified: d.epipolar_dy_verified,
     realigned: d.epipolar_auto_realigned,
   };
@@ -1761,9 +1832,36 @@ function renderHoleVerification() {
   const box = $("holeVerifyBox");
   const hud = $("holeVerifyHud");
   const dyM = currentScanDyMeta;
-  const dyLine = (dyM && typeof dyM.dy === "number")
-    ? `极线补偿 dy: <strong style="color:${dyM.verified ? "#7ee787" : "#ffa657"};">${dyM.dy >= 0 ? "+" : ""}${dyM.dy.toFixed(2)} px</strong> ${dyM.verified ? (dyM.realigned ? "(自动补偿重算)" : "(已实测核对)") : "(未补偿/旧数据)"}`
+  let dyLine = (dyM && typeof dyM.dy === "number")
+    ? `实际极线补偿 <strong style="color:${dyM.verified ? "#7ee787" : "#ffa657"};">${dyM.dy >= 0 ? "+" : ""}${dyM.dy.toFixed(2)} px</strong> ${dyM.verified ? (dyM.realigned ? "(自动补偿重算)" : "(已核对)") : "(待复核)"}`
     : `极线补偿 dy: <span style="color:#8b949e;">未知</span>`;
+  const profile = dyM && dyM.profile;
+  if (profile) {
+    const opt = Array.from($("subpixel_method").options).find(o=>o.value===profile.method);
+    const pct = v=>Number.isFinite(v)?(v*100).toFixed(3)+"%":"—";
+    const pair = (a,b)=>pct(a)+" / "+pct(b);
+    const f=profile.features, sensor=profile.sensor;
+    if(opt) dyLine+="<br>"+opt.textContent+" · "+(profile.quality_matching?"质量加权":"原版评分");
+    if(sensor)dyLine+="<br>原图饱和率（左 / 右） "+pair(sensor.left,sensor.right);
+    if(f && f.left_profile && f.right_profile){
+      const l=f.left_profile,r=f.right_profile;
+      dyLine+="<br>候选窗口饱和率 "+pair(l.saturation,r.saturation)
+        +"　平均绝对不对称度 "+pair(l.abs_asymmetry,r.abs_asymmetry);
+      if(Number.isFinite(f.confidence_median))dyLine+="<br>匹配置信度中位数 "+f.confidence_median.toFixed(3);
+      if(["normal","gaussian"].includes(profile.method))dyLine+="　回退率 "+pair(l.methods.adaptive/f.left,r.methods.adaptive/f.right);
+    }
+  }
+  const diag = dyM && dyM.diagnostics;
+  if (diag && Array.isArray(diag.stages)) {
+    dyLine += "<br>分段估计（px） " + diag.stages.map(r => {
+      const warn = !r.verified || (Array.isArray(diag.outlier_stages) && diag.outlier_stages.includes(r.stage));
+      const value = Number.isFinite(r.raw_dy_px) ? r.raw_dy_px.toFixed(2) : "—";
+      return `<span style="color:${warn ? "#ffa657" : "#adbac7"}">第${Number(r.stage)+1}段 ${value}${warn ? " ⚠" : ""}</span>`;
+    }).join("　");
+    if (!diag.verified) dyLine += "<br>分段偏移不一致或证据不足，未更新补偿，暂缓融合。";
+  } else if (dyM && Number.isFinite(dyM.measured)) {
+    dyLine += `　估计 ${dyM.measured.toFixed(2)} px`;
+  }
   if (!currentScanId) {
     if (box) box.style.display = "none";
     if (hud) hud.style.display = "none";
@@ -2085,7 +2183,7 @@ const PREF_IDS = [
   "save_mode",
   "exposure_us", "gain_db", "min_intensity", "min_contrast", "z_min_m", "z_max_m",
   "camera_mode", "trigger_mode", "roi_width", "roi_height", "roi_offset_x", "roi_offset_y",
-  "left_deg", "right_deg", "speed_rad_s", "step_deg", "center_mode", "control_mode",
+  "left_deg", "right_deg", "speed_rad_s", "step_deg", "center_mode", "control_mode", "scan_direction",
   "expected_hole_mm", "webVoxelMm", "ptSize", "sr_method", "fuse_voxel_mm"
 ];
 const PREFS_KEY = "stereo_v2_prefs_20261215b";
@@ -2123,12 +2221,59 @@ function loadPrefs() {
 }
 
 function setExp(v) { $("exposure_us").value = v; savePrefs(); }
+let meterBusy=true;
+function meterChoice() {
+  const mode=$("camera_mode").value;
+  const recent=cachedScans.filter(s=>s.summary?.exposure_advice?.mode===mode && !s.summary.source_id)
+    .sort((a,b)=>b.scan_id.localeCompare(a.scan_id))[0];
+  const meter=recent?.summary?.exposure_advice;
+  return {recent,meter,choice:meter?.[$("meterGoal").value]};
+}
+function renderMeter() {
+  const {recent,meter,choice}=meterChoice();
+  const out=$("meterResult"),apply=$("useMeter");
+  document.querySelectorAll("[data-meter-us]").forEach(b=>b.disabled=meterBusy);
+  apply.disabled=meterBusy || !choice?.usable;
+  apply.textContent="采用建议";
+  if(!meter || !choice){
+    out.textContent="当前相机模式尚无测光结果。完成一次出光扫描后自动分析。";
+    return;
+  }
+  const lines=[recent.scan_id+" · 最近同模式实扫",meter.exposure_us+" μs / "+meter.gain_db+" dB"];
+  const pct=x=>(100*x).toFixed(1)+"%";
+  for(const [name,e] of [["左",meter.eyes.left],["右",meter.eyes.right]]){
+    lines.push(e.count?name+"　峰值中位 "+Math.round(e.peak[1])+" / 255　峰顶饱和 "+pct(e.clipped)+"　覆盖 "+pct(e.coverage):name+"　有效条纹不足");
+  }
+  const reasons={insufficient:"有效条纹不足，请检查光路或遮挡",imbalance:"左右亮度或覆盖差异过大，请检查光圈或遮挡",
+    clipped:"高光饱和，先降低增益和曝光",dim:"条纹偏弱，优先增加曝光",bright:"条纹偏亮，降低曝光量",
+    mixed:"暗部和高光并存，建议分场景调整",limit:"达到建议调节范围，请检查光圈",hold:"中位亮度在目标范围内"};
+  if(!meter.dark_reference)lines.push("未采集关光背景，测光仅供参考");
+  if(Math.max(meter.eyes.left.clipped||0,meter.eyes.right.clipped||0)>.25)
+    lines.push("高光仍有饱和，注意暗部与高光取舍");
+  lines.push(reasons[choice.reason]||"需复核");
+  if(choice.usable)apply.textContent="采用 "+choice.exposure_us+" μs / "+choice.gain_db+" dB";
+  out.textContent=lines.join("\n");
+}
+function useExposure(us,gain){
+  if(meterBusy || !Number.isFinite(us) || !Number.isFinite(gain) || us<45 || us>($("camera_mode").value==="dynamic_2448x512"?9000:10000) || gain<0 || gain>24)return;
+  $("exposure_us").value=us;
+  $("gain_db").value=gain;
+  savePrefs();
+  $("exposure_us").dispatchEvent(new Event("change",{bubbles:true}));
+  $("meterHint").textContent="已填入 "+us+" μs / "+gain+" dB，下一次扫描生效。";
+}
+document.querySelectorAll("[data-meter-us]").forEach(b=>b.onclick=()=>useExposure(Number(b.dataset.meterUs),0));
+$("meterGoal").onchange=renderMeter;
+$("useMeter").onclick=()=>{
+  const {choice}=meterChoice();
+  if(choice?.usable)useExposure(choice.exposure_us,choice.gain_db);
+};
 function timedPeriodMs() {
   return Number($("camera_mode").selectedOptions[0].dataset.periodMs);
 }
 function syncMitProfile() {
   const el = $("mitProfile");
-  el.disabled = $("camera_mode").value !== "dynamic_2448x512" ||
+  el.disabled = $("scan_direction").value !== "forward" || $("camera_mode").value !== "dynamic_2448x512" ||
     $("control_mode").value !== "MIT_RT" || $("center_mode").value !== "limits" ||
     Number($("speed_rad_s").value) !== 0.038 || $("trigger_mode").value !== "time";
   if (el.disabled) el.value = "off";
@@ -2138,8 +2283,12 @@ function syncTriggerMode() {
   const ms = timedPeriodMs();
   const choice = $("trigger_mode");
   const dynamic = $("camera_mode").value === "dynamic_2448x512";
+  $("dualBox").hidden=!dynamic;
+  $("btnDual").textContent=$("roiDark").checked?"关光往返验证（电机运动）":"双曝光往返实扫（两次出光）";
   $("roiNote").style.display = dynamic ? "block" : "none";
-  $("btnScan").textContent = dynamic && $("roiDark").checked ? "开始关光诊断（电机运动）" : "开始单程扫描 (左 → 右) 并重建点云";
+  const dir = $("scan_direction").value;
+  $("btnScan").textContent = (dynamic && $("roiDark").checked ? "关光诊断（电机运动）" : "开始扫描并重建") +
+    " · " + ({auto:"就近起扫",forward:"左 → 右",reverse:"右 → 左"}[dir] || "");
   choice.disabled = dynamic;
   if (dynamic) choice.value = "time";
   choice.options[0].textContent = '等时触发 · ' + Number(ms.toFixed(3)) + ' ms · ' + (1000/ms).toFixed(2) + ' fps';
@@ -2150,7 +2299,22 @@ function syncTriggerMode() {
 }
 function onCameraModeChange() {
   syncTriggerMode();
+  renderMeter();
   const mode = $("camera_mode").value;
+  // Migrate only the former stock pair once, preserving custom settings.
+  if(mode==="dynamic_2448x512"){
+    try {
+      const mark=PREFS_KEY+".meter1";
+      if(!localStorage.getItem(mark)){
+        if(Number($("exposure_us").value)===9000 && Number($("gain_db").value)===5){
+          $("exposure_us").value=6000;
+          $("gain_db").value=0;
+          $("meterHint").textContent="动态 ROI 已从旧默认值切换到均衡起点 6000 μs / 0 dB。可随时手动修改。";
+        }
+        localStorage.setItem(mark,"1");
+      }
+    } catch(e) {}
+  }
   $("customRoiBox").style.display = mode === "custom" ? "grid" : "none";
   savePrefs();
 }
@@ -2164,10 +2328,15 @@ function setDensity(mode, spd, step) {
   savePrefs();
 }
 
+function profileParams(){
+  return {subpixel_method:$("subpixel_method").value,quality_matching:$("profileMatcher").value==="quality"};
+}
 function readParams() {
   const mode = $("camera_mode").value;
   const out = {
     save_mode: $("save_mode").value,
+    scan_video: $("scan_video").value,
+    ...profileParams(),
     exposure_us: parseInt($("exposure_us").value, 10),
     gain_db: parseFloat($("gain_db").value),
     camera_mode: mode,
@@ -2184,6 +2353,7 @@ function readParams() {
     cycles: 1,
     dark_reference: $("darkRef").checked,
     one_way: true,
+    scan_direction: $("scan_direction").value,
     center_mode: $("center_mode").value,
     control_mode: $("control_mode").value,
     mit_profile: syncMitProfile(),
@@ -2331,14 +2501,24 @@ async function capturePreview() {
 
 async function replayV2(){
   const response=await fetch("/api/v2/replay", {method:"POST",headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({scan_id:$("sourceV2").value,background:$("useBg").checked,zero_dy:$("zeroDy").checked})});
+    body:JSON.stringify({scan_id:$("sourceV2").value,background:$("useBg").checked,zero_dy:$("zeroDy").checked,
+      ...profileParams(),save_mode:$("replayFeatures").checked?"features":"standard"})});
   const data=await response.json();
   if(!data.ok) return alert(data.error);
   lastPhase="preparing"; pollStatus();
 }
-async function startScan() {
+function dualParams() {
+  return {dual_exposure:true,camera_mode:"dynamic_2448x512",center_mode:"limits",left_deg:-15,right_deg:15,
+    control_mode:"MIT_RT",motor_hz:1000,mit_profile:"off",speed_rad_s:.038,one_way:true,
+    scan_direction:"forward",trigger_mode:"time",dark_reference:true,roi_dark:$("roiDark").checked,
+    save_mode:"features",scan_video:"off",min_intensity:18,min_contrast:12,z_min_m:1.2,z_max_m:8,
+    subpixel_method:"normal",quality_matching:false,exposure_us:4500,gain_db:0};
+}
+async function startScan(dual=false) {
+  const params=dual?dualParams():readParams();
+  if(dual && !params.roi_dark && !confirm("将连续执行正向和反向两次出光扫描。请确认光路防护、看护和急停就绪，工件全程固定。"))return;
   const r = await fetch("/api/scan/start", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(readParams()),
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(params),
   });
   const d = await r.json();
   if (!d.ok) { alert("启动失败: " + d.error); return; }
@@ -2532,7 +2712,7 @@ async function loadScans() {
   }).catch(()=>{$("v2Info").textContent="历史目录不可用";});
   const r = await fetch("/api/scans");
   const d = await r.json();
-  if (d.ok) { cachedScans = d.scans; renderScanList(); }
+  if (d.ok) { cachedScans = d.scans; renderScanList(); renderMeter(); }
 }
 
 function showRoiReport(item, focus=false) {
@@ -2541,6 +2721,7 @@ function showRoiReport(item, focus=false) {
   const report = $("roiReport");
   const main = stats.t_trigger_mono, integ = summary.integrity;
   const lines = [item.scan_id + (summary.roi_dark ? " · 关光诊断" : " · 动态 ROI"),
+    "实际方向 " + (summary.scan_direction === "reverse" ? "反向 右 → 左" : "正向 左 → 右"),
     "收齐 " + stats.pairs + "/" + integ.triggers_fired + " 对 · 不完整帧 " + integ.incomplete_frames,
     "触发间隔 σ " + main.all.sd_us.toFixed(2) + " μs · 最大偏差 " + main.all.max_error_us.toFixed(2) + " μs",
     "左 / 右间隔 σ " + stats.left_ts_ns.all.sd_us.toFixed(2) + " / " + stats.right_ts_ns.all.sd_us.toFixed(2) + " μs"];
@@ -2591,6 +2772,10 @@ function renderScanList() {
       ? `<span class="badge ${hv.pass === false ? "err" : "ok"}" style="padding:1px 6px;font-size:11px;">Ø${Number(hv.stacked_diameter_mm).toFixed(1)}mm(${hv.hole_count}孔)</span>`
       : "";
     const isChecked = selectedScanIds.has(s.scan_id);
+    const dual=s.summary?.dual;
+    const dualText=dual ? (s.summary.roi_dark?"关光往返":(dual.review_only?"双曝光试验 · 需复核":"双曝光融合"))+
+      " · "+Number(dual.total_s).toFixed(1)+" s"+(dual.matched?" · 加权 "+Number(dual.matched)+" · 补点 "+Number(dual.long_only):"")
+      :s.summary?.dual_parent?(s.summary.scan_direction==="forward"?"正向 4500 μs":"反向 9000 μs"):"";
     const div = document.createElement("div");
     div.className = "scan-item" + (s.scan_id === currentScanId ? " active" : "");
     div.innerHTML = `
@@ -2598,6 +2783,7 @@ function renderScanList() {
         <input type="checkbox" ${isChecked ? "checked" : ""} style="width:auto;margin:0;flex-shrink:0;cursor:pointer;" onclick="onScanCheckClick(event, ${i}, '${s.scan_id}')" title="勾选后可批量删除或融合（支持 Shift 连选）" />
         <div style="min-width:0;">
           <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;"><strong>${s.scan_id}</strong>${tag}${dyTag}${holeTag}${fusedTag}${postTag}${meshTag}</div>
+          ${dualText?`<div style="color:#86ddef">${dualText}</div>`:""}
           <div class="mono">${s.has_images?"含原图":s.summary?.save_mode==="compact"?"精简":"无原图"} ${s.summary?.source_id?.slice(-6) || ""} ${s.summary?.background === "temporal_median"?"扣背景":""} · ${s.pairs}组 | ${pts}点 ${s.summary?.quality?.flags?.length?" · 需复核":""}</div>
         </div>
       </div>
@@ -2606,6 +2792,30 @@ function renderScanList() {
 
         ${s.protected ? '<span class="badge ok">已锁定</span>' : `<button class="btn-red btn-sm" onclick="deleteScan('${s.scan_id}')">删除</button>`}
       </div>`;
+    if (s.summary?.features?.version) {
+      const link=document.createElement("a");
+      link.className="mono";
+      link.style.color="#81dacf";
+      link.href="/api/v2/features/"+encodeURIComponent(s.scan_id);
+      link.download="";
+      link.textContent="下载亚像素特征 NPZ · "+(s.summary.features.bytes/1048576).toFixed(1)+" MiB";
+      link.onclick=e=>e.stopPropagation();
+      div.querySelector(".mono").after(link);
+    }
+    if (s.summary?.video?.recording_ok) {
+      const line=document.createElement("div");
+      line.className="mono";
+      line.textContent="H.265 录像  ";
+      for (const [side,label] of [["left","左目 MP4"],["right","右目 MP4"]]) {
+        const link=document.createElement("a");
+        link.textContent=label;
+        link.style.cssText="color:#79c0ff;margin-right:10px";
+        link.href="/api/v2/video/"+encodeURIComponent(s.scan_id)+"/"+side;
+        link.download="";
+        line.append(link);
+      }
+      div.querySelector(".mono").after(line);
+    }
     if (s.summary?.roi_stats) {
       const buttons=div.lastElementChild;
       if (s.summary.roi_dark) {
@@ -2662,6 +2872,7 @@ async function pollStatus() {
     $("calibBadge").className = "badge " + (s.calib_ready ? "ok" : "err");
 
     const locked = Boolean(s.busy || s.calib_active);
+    if(meterBusy!==locked){meterBusy=locked;renderMeter();}
     isUiLocked = locked;
     const phaseNames={idle:"就绪",done:"完成",preparing:"准备中",reconstructing:"重建中",scanning:"扫描中",stopping:"正在停止",cancelled:"已取消",error:"异常"};
     const st = $("statusBadge");
@@ -2675,13 +2886,22 @@ async function pollStatus() {
     $("hwCamera").hidden=$("hwMotor").hidden=!s.live_enabled;
     const hwLocked = locked || !s.live_enabled;
     $("btnScan").disabled = hwLocked;
+    $("btnDual").disabled = hwLocked;
+    $("scan_direction").disabled = hwLocked;
+    if (s.scan_direction && s.live_enabled) {
+      $("scanMsg").textContent = (s.scan_direction === "reverse" ? "反向 右 → 左" : "正向 左 → 右") + " ｜ " + $("scanMsg").textContent;
+    }
     $("save_mode").disabled = locked;
-    $("btnScan").title=s.live_enabled?"点击开始单程扫描":"当前服务仅允许历史回放";
+    $("scan_video").disabled = locked;
+    $("subpixel_method").disabled = locked;
+    $("profileMatcher").disabled = locked;
+    window.scanVideoStatus(s);
+    $("btnScan").title=s.live_enabled?"每次只扫一程，智能模式按启动时的实际电机位置选择较近的起点，完成后关光失能":"当前服务仅允许历史回放";
     $("engineMode").textContent=s.phase==="error" && !s.active_scan_id?"连接异常":s.live_enabled?"设备模式":"离线模式";
     $("runReplay").disabled=(s.phase==="error" && !s.active_scan_id)||locked || !$("sourceV2").value;
     const darkTest=s.message?.startsWith("关光诊断");
     $("v2Info").textContent=darkTest?"关光诊断只检查采集和时序，不生成点云。":s.quality?.flags?.length?"需复核 · "+s.quality.flags.join(" / "):
-      (s.busy?"缓冲峰值 "+(s.queue_peak||0)+" / 16":"只读原图，结果另存。回放采用历史参数。");
+      (s.busy?"缓冲峰值 "+(s.queue_peak||0)+" / 16":"只读原图，结果另存。提取和匹配使用上方选项。");
     $("btnPreview").disabled = hwLocked;
     $("btnMarkLeft").disabled = hwLocked;
     $("btnMarkRight").disabled = hwLocked;
@@ -2744,6 +2964,7 @@ window.fetch=(url,options={})=>{
   return nativeFetch(url,options);
 };
 loadPrefs();
+$("scan_video").value="off";
 for(const key of ["btnScan","btnPreview","btnMarkLeft","btnMarkRight","btnClearLimit","btnLaserOn","btnLaserOff"]) {
   $(key).disabled=true;
 }
@@ -2781,7 +3002,7 @@ pollStatus();
 pollMotor();
 loadScans();
 </script>
-<script src="/static/storage_v2.js?v=6"></script>
+<script src="/static/storage_v2.js?v=8"></script>
 <script src="/static/health_v2.js?v=1"></script>
 </body>
 </html>

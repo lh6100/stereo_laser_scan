@@ -35,13 +35,21 @@ namespace {
 struct PeakCand {
     float x;
     float intensity;
+    float quality=1.f;
+    float sigma=0.f;
 };
+
+inline float pair_quality(const PeakCand& a,const PeakCand& b){
+    float width=(std::min(a.sigma,b.sigma)+.5f)/(std::max(a.sigma,b.sigma)+.5f);
+    return std::sqrt(a.quality*b.quality*width);
+}
 
 struct RowPairCand {
     float xl;
     float disp;
     float avg_i;
     float score;
+    int left, right;
 };
 
 struct MatchedRow {
@@ -49,6 +57,7 @@ struct MatchedRow {
     float xl;
     float disp;
     float avg_i;
+    int row;
 };
 
 struct ReconWorkspace {
@@ -194,6 +203,42 @@ inline int32_t reflect101(int32_t i, int32_t n) {
     return i;
 }
 
+#include "engine/subpixel.hpp"
+StripeFeature describe_peak(const float* line,const uint8_t* raw,const uint8_t* mask,
+        int width,int y,int xp,int lo,int hi,float x,float peak,float bg,
+        float threshold,int radius,int method,float sat){
+    float mass=0,moment=0,balance=0;
+    for(int i=lo;i<hi;i++)if(mask[i]){
+        float w=std::max(0.f,line[i]-bg);
+        mass+=w;moment+=w*(i-x)*(i-x);
+        balance+=w*std::clamp(2.f*(i-x),-1.f,1.f);
+    }
+    float variance=moment/std::max(mass,1e-6f);
+    float inv=-.5f/std::max(variance,.01f),err=0;
+    int valid=0;
+    for(int i=lo;i<hi;i++)if(mask[i]){
+        float e=line[i]-bg-(peak-bg)*std::exp(inv*(i-x)*(i-x));
+        err+=e*e;++valid;
+    }
+    float sum=0,sq=0;
+    int n=0;
+    for(int i=std::max(0,lo-8);i<std::min(width,hi+8);i++){
+        if(!mask[i] || (i>=lo && i<hi))continue;
+        float v=raw[i];sum+=v;sq+=v*v;++n;
+    }
+    // A 1 DN noise floor keeps near-black sidebands finite. NaN means insufficient data.
+    float snr=std::numeric_limits<float>::quiet_NaN();
+    if(n>=4)snr=20.f*std::log10(std::max(.001f,peak-bg)/
+        std::sqrt(std::max(1.f,(sq-sum*sum/n)/(n-1))));
+    float asym=std::clamp(balance/std::max(mass,1e-6f),-1.f,1.f);
+    float rmse=std::sqrt(err/std::max(valid,1));
+    float strength=std::isfinite(snr)?std::clamp((snr-3.f)/27.f,0.f,1.f):.25f;
+    float quality=(.2f+.8f*strength)*(1-.85f*sat)*(1-.8f*std::abs(asym))/
+        (1+3*rmse/std::max(1.f,peak-bg));
+    return {x,peak,std::sqrt(variance),snr,rmse,uint16_t(y),uint16_t(xp),
+            sat,asym,threshold,quality,uint16_t(radius),uint16_t(method)};
+}
+
 void extract_peaks_from_rect(
     const uint8_t* __restrict__ rect,
     const uint8_t* __restrict__ row_max,
@@ -204,7 +249,8 @@ void extract_peaks_from_rect(
     ReconWorkspace& ws,
     std::vector<PeakCand>& out_peaks,
     std::vector<int32_t>& out_off,
-    std::vector<int32_t>& out_cnt
+    std::vector<int32_t>& out_cnt,
+    std::vector<StripeFeature>* features=nullptr, SensorWindow sensor={}
 ) {
     out_peaks.clear();
     const float k0 = cfg.k1d[0], k1 = cfg.k1d[1], k2 = cfg.k1d[2], k3 = cfg.k1d[3], k4 = cfg.k1d[4];
@@ -308,11 +354,13 @@ void extract_peaks_from_rect(
                 break;
             }
 
-            const int32_t win_lo = std::max(0, xp - radius);
-            const int32_t win_hi = std::min(w, xp + radius + 1);
+            Window win{bg,std::max(bg,.25f*pk),radius};
+            if(cfg.subpixel_method)win=adaptive_window(blur,mptr,w,xp,radius,bg);
+            const int32_t win_lo = std::max(0, xp - win.radius);
+            const int32_t win_hi = std::min(w, xp + win.radius + 1);
             const bool c_valid = (mptr[xp] != 0) && ((win_hi - win_lo) >= 3);
             if (c_valid) {
-                const float floor_v = std::max(bg, 0.25f * pk);
+                const float floor_v = win.floor;
                 float wsum = 0.0f;
                 float xwsum = 0.0f;
                 for (int32_t c = win_lo; c < win_hi; ++c) {
@@ -324,7 +372,26 @@ void extract_peaks_from_rect(
                     }
                 }
                 if (wsum > 1e-6f) {
-                    out_peaks.push_back(PeakCand{xwsum / wsum, pk});
+                    float x=xwsum/wsum;
+                    int method=cfg.subpixel_method?1:0;
+                    int count=0,clipped=0;
+                    if(features||cfg.quality_matching||cfg.subpixel_method==3){
+                        for(int k=win_lo;k<win_hi;k++)if(mptr[k]){
+                            int dn=sensor.sample(y*w+k);
+                            count+=dn>=0;clipped+=dn==255;
+                        }
+                    }
+                    if(cfg.subpixel_method==2 && normal_center(rect,valid_mask,w,h,y,xp,win,x))method=2;
+                    if(cfg.subpixel_method==3 && !clipped && gaussian_center(blur,mptr,xp,win_lo,win_hi,win,x))method=3;
+                    PeakCand candidate{x,pk};
+                    if(features||cfg.quality_matching){
+                        auto profile=describe_peak(blur,rptr,mptr,w,y,xp,win_lo,win_hi,x,pk,win.bg,
+                            floor_v,win.radius,method,float(clipped)/std::max(1,count));
+                        candidate.quality=profile.quality;
+                        candidate.sigma=profile.sigma;
+                        if(features)features->push_back(profile);
+                    }
+                    out_peaks.push_back(candidate);
                     ++added;
                 }
             }
@@ -354,7 +421,8 @@ void reconstruct_pair_internal(
     ReconWorkspace& ws,
     std::vector<float>& out_xyz,
     std::vector<float>& out_int,
-    float* cache=nullptr, int cache_mode=0
+    float* cache=nullptr, int cache_mode=0, FrameFeatures* features=nullptr,
+    const uint8_t* sensor_l=nullptr,const uint8_t* sensor_r=nullptr
 ) {
     out_xyz.clear();
     out_int.clear();
@@ -378,7 +446,8 @@ void reconstruct_pair_internal(
         );
         extract_peaks_from_rect(
             ws.rect_l.data(), ws.row_max_l.data(), valid_l, rect_w, rect_h,
-            cfg, ws, ws.peaks_l, ws.off_l, ws.cnt_l
+            cfg, ws, ws.peaks_l, ws.off_l, ws.cnt_l,features?&features->left:nullptr,
+            {sensor_l?sensor_l:item.raw_l,map_l1,map_l2,item.raw_lw,item.raw_lh,item.raw_l_stride}
         );
         if(cache_mode==1){
             for(int y=0;y<rect_h;++y){
@@ -398,7 +467,8 @@ void reconstruct_pair_internal(
 
     extract_peaks_from_rect(
         ws.rect_r.data(), ws.row_max_r.data(), valid_r, rect_w, rect_h,
-        cfg, ws, ws.peaks_r, ws.off_r, ws.cnt_r
+        cfg, ws, ws.peaks_r, ws.off_r, ws.cnt_r,features?&features->right:nullptr,
+        {sensor_r?sensor_r:item.raw_r,map_r1,map_r2,item.raw_rw,item.raw_rh,item.raw_r_stride}
     );
 
     ws.pair_cands.clear();
@@ -439,11 +509,13 @@ void reconstruct_pair_internal(
                 if (ratio < ratio_min) {
                     continue;
                 }
-                const float sc = mn * ratio;
+                float sc = mn * ratio;
+                if(cfg.quality_matching)sc*=.2f+.8f*pair_quality(pl,pr);
                 if (sc > best_row_sc) {
                     best_row_sc = sc;
                 }
-                ws.pair_cands.push_back(RowPairCand{pl.x, disp, 0.5f * (pl.intensity + pr.intensity), sc});
+                ws.pair_cands.push_back(RowPairCand{pl.x, disp, 0.5f * (pl.intensity + pr.intensity), sc,
+                                                 ol+il_idx,or_+ir_idx});
             }
         }
         const int32_t row_len = static_cast<int32_t>(ws.pair_cands.size()) - row_start;
@@ -554,7 +626,7 @@ void reconstruct_pair_internal(
     ws.matched.clear();
     for (int32_t i = 0; i < n_rows; ++i) {
         const RowPairCand& c = ws.pair_cands[ws.row_off[i] + ws.chosen_idx[i]];
-        ws.matched.push_back(MatchedRow{ws.row_y[i], c.xl, c.disp, c.avg_i});
+        ws.matched.push_back(MatchedRow{ws.row_y[i], c.xl, c.disp, c.avg_i,i});
     }
 
     const int32_t min_seg = std::max(1, cfg.min_segment_points);
@@ -615,6 +687,29 @@ void reconstruct_pair_internal(
         out_xyz.push_back(y);
         out_xyz.push_back(z);
         out_int.push_back(m.avg_i);
+        if(features){
+            int start=ws.row_off[m.row];
+            const auto& c=ws.pair_cands[start+ws.chosen_idx[m.row]];
+            float runner=0;
+            for(int i=0;i<ws.row_cnt[m.row];i++)if(i!=ws.chosen_idx[m.row])
+                runner=std::max(runner,ws.pair_cands[start+i].score);
+            float unique=c.score/std::max(c.score+runner,1e-6f);
+            float continuity=0;
+            int neighbors=0;
+            for(int k:{m.row-1,m.row+1}){
+                if(k<0||k>=n_rows||std::abs(ws.row_y[k]-m.y)!=1)continue;
+                float other=ws.pair_cands[ws.row_off[k]+ws.chosen_idx[k]].disp;
+                continuity+=1.f/(1.f+std::abs(other-m.disp)/std::max(1.f,cfg.max_slope));
+                ++neighbors;
+            }
+            const auto& pl=ws.peaks_l[c.left];
+            const auto& pr=ws.peaks_r[c.right];
+            float ratio=std::min(pl.intensity,pr.intensity)/std::max(pl.intensity,pr.intensity);
+            float confidence=unique*pair_quality(pl,pr)*std::sqrt(ratio)*
+                (.5f+.5f*(neighbors?continuity/neighbors:.5f));
+            features->matches.push_back({uint16_t(c.left),uint16_t(c.right),m.disp,c.score,
+                                          std::clamp(confidence,0.f,1.f)});
+        }
     }
 }
 
@@ -635,6 +730,7 @@ void pin_big_cores_if_available() {
 }  // namespace
 
 extern "C" {
+int stereo_profile_abi(){return sizeof(ReconConfigC)*1000+sizeof(StripeFeature);}
 
 void* stereo_recon_ws_create(int32_t rect_w, int32_t rect_h) {
     auto* ws = new ReconWorkspace();
@@ -731,8 +827,21 @@ int32_t stereo_recon_dy_features(
 int32_t stereo_recon_into(void* ptr,const ReconBatchItemC* item,const int16_t* l1,const uint16_t* l2,
     const int16_t* r1,const uint16_t* r2,const uint8_t* vl,const uint8_t* vr,int w,int h,
     const double* q,const ReconConfigC* cfg,float* output,float* cache,int mode){
+    return stereo_recon_into_features(ptr,item,l1,l2,r1,r2,vl,vr,w,h,q,cfg,output,cache,mode,nullptr);
+}
+
+int32_t stereo_recon_into_features(void* ptr,const ReconBatchItemC* item,const int16_t* l1,const uint16_t* l2,
+    const int16_t* r1,const uint16_t* r2,const uint8_t* vl,const uint8_t* vr,int w,int h,
+    const double* q,const ReconConfigC* cfg,float* output,float* cache,int mode,FrameFeatures* features,
+    const uint8_t* sensor_l,const uint8_t* sensor_r){
     if(!ptr || !item || !cfg || !output || mode<0 || mode>2 ||
-       (mode && (!cache || cfg->max_candidates_per_row>3)))return -1;
+       cfg->subpixel_method<0 || cfg->subpixel_method>3 ||
+       (mode && (!cache || cfg->quality_matching || cfg->max_candidates_per_row>3)))return -1;
+    if(features){
+        if(mode || w>65535 || h>65535 || cfg->max_candidates_per_row<1 ||
+           int64_t(h)*cfg->max_candidates_per_row>65535)return -1;
+        features->left.clear();features->right.clear();features->matches.clear();
+    }
     if(mode==2){
         for(int y=0;y<h;++y){
             const float n=cache[7*y];
@@ -741,7 +850,7 @@ int32_t stereo_recon_into(void* ptr,const ReconBatchItemC* item,const int16_t* l
     }
     thread_local std::vector<float> xyz,intensity;
     reconstruct_pair_internal(*item,l1,l2,r1,r2,vl,vr,w,h,q,*cfg,
-        *static_cast<ReconWorkspace*>(ptr),xyz,intensity,cache,mode);
+        *static_cast<ReconWorkspace*>(ptr),xyz,intensity,cache,mode,features,sensor_l,sensor_r);
     if(intensity.size()>size_t(h) || xyz.size()!=3*intensity.size())return -1;
     for(size_t i=0;i<intensity.size();++i){
         std::copy_n(xyz.data()+i*3,3,output+4*i);

@@ -1,5 +1,25 @@
 # R6C 双目线扫 V2
 
+## 亚像素特征
+
+在「扫描存储」选择「亚像素特征」，或在历史图像回放中勾选「同时保存亚像素特征包」。在任务列表下载 NPZ。参见 [存储与字段说明](STORAGE.md) 和 [独立三角测量校验](verify_subpixel.py)。
+
+## 诊断视频
+
+网页的「扫描存储 → 诊断视频」默认关闭。可按需启用双目 H.265 录像和 H.264 预览。配置、资源开销和实机对照见 [扫描视频说明](VIDEO_V2.md)。
+
+## 扫描方向
+
+V2 网页默认使用智能双向。每次启动只执行一程，扫描结束后关光、失能，不自动启动下一程。启动时用电机实测角度选择距离较近的起点，等距时选左端。要覆盖同一物理区域，请选“按已记录安全限位扫”。使用相对当前位置模式时，区间会随当前位置移动，再由安全限位裁剪。
+
+| POST /api/scan/start 参数 scan_direction | 行为 |
+| --- | --- |
+| auto | 按启动时读取的实测位置选择方向 |
+| forward | 从低角度端扫到高角度端，即左至右 |
+| reverse | 从高角度端扫到低角度端，即右至左 |
+
+省略参数的旧客户端仍按正向运行。智能或反向扫描要求关闭实验性低速补偿。MIT_RT、MIT_RT_COUNT 和 POS_VEL 均按正的 speed_rad_s 指定速率。限制、急停、反馈新鲜度和温度保护保持不变。方向改变不交换相机，不镜像点云。记录按实际采集时间排列，manifest.json 内 direction_mode 为请求模式，scan_direction 为实际方向，actual_bounds_rad 始终升序，sweep_endpoints_rad 按起止顺序。反向扫描必须同时更新 libpipeline.so 和 libstereo_motor_native.so 以及 Python 端。
+
 2026-12-15 · V2 已接管 8080，工作目录 /home/pi/stereo_laser_scan_v2。系统服务 stereo-v2-web 启动时会拉起 stereo-v2-engine，已启用 --live。原版 stereo-laser-web 已停用。已验证 MIT_RT 和固定位置码的双目实扫。
  
 当前 8080 启用了 STEREO_OPEN_WEB=1，免登录且不限制客户端 IP 或主机名。所有能访问该端口的设备均可操作扫描，仅在可信网络内使用。配置文件为 ~/.config/stereo-v2/operator.env。

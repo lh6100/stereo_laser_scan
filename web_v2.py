@@ -4,6 +4,7 @@ import os
 import re
 import secrets
 import storage_v2 as storage
+from reconstruct import validate_profile
 import stability_v2 as stability
 import threading
 import time
@@ -11,7 +12,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import numpy as np
-from flask import jsonify, request, Response
+from flask import jsonify, request, Response, abort, send_file
+from video_v2 import preview_path
 from waitress import serve
 from ipc_v2 import ARCHIVE, BASE, CALIB, RESULTS, RUN, calib_request, request as rpc, source
 from scanner import load_motor_limits
@@ -262,6 +264,16 @@ class Service(ScannerWebService):
             item["has_images"]=(directory / "left" / "0001.png").is_file()
             summary = item.get("summary")
             if summary is not None:
+                # The exposure sweep predates inline metering. Keep its original
+                # summaries intact and read optional per-session analysis.
+                sidecar=directory/"exposure_advice.json"
+                if "exposure_advice" not in summary and sidecar.is_file() and not sidecar.is_symlink():
+                    try:
+                        meter=json.loads(sidecar.read_text())
+                        if meter.get("version")==1 and meter.get("scan_id")==item["scan_id"]:
+                            summary["exposure_advice"]=meter
+                    except (OSError,ValueError,AttributeError):
+                        pass
                 summary["quality"]=stability.quality_gate(summary)
                 summary.pop("frame_point_counts", None)
                 hv = summary.get("hole_verification")
@@ -292,7 +304,17 @@ class Service(ScannerWebService):
             self._op_lock.release()
 
     def start_scan(self, params):
+        if "dual_exposure" in params:
+            import dual_v2
+            dual_v2.validate_request(params)
+        validate_profile(params)
         storage.mode_of(params)
+        storage.video_mode(params)
+        direction = params.get("scan_direction", "forward")
+        if direction not in ("auto", "forward", "reverse"):
+            raise ValueError("未知扫描方向")
+        if direction != "forward" and params.get("mit_profile", "off") != "off":
+            raise ValueError("低速补偿仅支持固定正向")
         mode = params.get("control_mode", "MIT_RT")
         if mode not in ("MIT_RT", "MIT_RT_COUNT", "POS_VEL"):
             raise ValueError("未知控制模式，请刷新页面")
@@ -305,7 +327,9 @@ class Service(ScannerWebService):
             status = rpc("STATUS", timeout=2.0)
             if status.get("active_scan_id") == scan_id and status["busy"]:
                 try:
-                    with (RESULTS / (".partial_" + scan_id) / "stream.bin").open("rb") as f:
+                    stream=status.get("stream_id")
+                    if stream not in (scan_id+"1",scan_id+"2"):stream=scan_id
+                    with (RESULTS / (".partial_" + stream) / "stream.bin").open("rb") as f:
                         st = os.fstat(f.fileno())
                         total = st.st_size // 16
                         stride = 1
@@ -432,6 +456,39 @@ def application():
         result.headers["Cache-Control"] = "no-store"
         return result
 
+    @app.get("/api/v2/features/<sid>")
+    def download_features(sid):
+        if not re.fullmatch(r"scan_[0-9]{8}_[0-9]{6}(?:_[0-9]+)?",sid):
+            abort(404)
+        path=RESULTS/sid/"subpixel.npz"
+        if path.parent.is_symlink() or path.is_symlink() or not path.is_file():abort(404)
+        return send_file(path,mimetype="application/octet-stream",as_attachment=True,
+                         download_name=sid+"_subpixel.npz")
+
+    @app.get("/api/v2/video/<sid>/<stream>")
+    def scan_video(sid,stream):
+        if not re.fullmatch(r"scan_[0-9]{8}_[0-9]{6}(?:_[0-9]+)?",sid):
+            abort(404)
+        if stream=="preview":
+            offset=request.args.get("offset",0,type=int)
+            if not 0<=offset<=2**31:
+                abort(400)
+            try:
+                file=preview_path(sid)
+                if file.is_symlink():abort(404)
+                with file.open("rb") as f:
+                    f.seek(offset)
+                    data=f.read(512*1024)
+            except FileNotFoundError:
+                data=b""
+            return Response(data, status=200 if data else 204, mimetype="video/mp4",
+                            headers={"Cache-Control":"no-store"})
+        if stream not in ("left","right"):abort(404)
+        path=RESULTS/sid/(stream+".mp4")
+        if path.parent.is_symlink() or path.is_symlink() or not path.is_file():abort(404)
+        return send_file(path,mimetype="video/mp4",as_attachment=True,
+                         download_name=sid+"_"+stream+".mp4")
+
     @app.get("/api/v2/storage")
     def storage_status():
         disk = storage.capacity(RESULTS)
@@ -518,6 +575,7 @@ def application():
     def replay():
         try:
             p = request.get_json()
+            validate_profile(p)
             source(p["scan_id"])
             return jsonify(ok=True, scan_id=svc.submit("R", p))
         except (ValueError, KeyError, TypeError, RuntimeError) as e:

@@ -1799,9 +1799,14 @@ class ScannerWebService:
             try:
                 with open(sum_path, "r", encoding="utf-8") as sf:
                     sm = json.load(sf)
-                for k in ("epipolar_dy_full_px", "measured_epipolar_dy_px", "epipolar_dy_verified", "epipolar_auto_realigned", "hole_verification"):
+                for k in ("epipolar_dy_full_px", "measured_epipolar_dy_px", "epipolar_dy_verified", "epipolar_auto_realigned", "epipolar_diagnostics", "hole_verification"):
                     if k in sm:
                         extra_meta[k] = sm[k]
+                cfg=sm.get("extract_config",{})
+                if "subpixel_method" in cfg:
+                    extra_meta["profile_summary"]=dict(method=cfg["subpixel_method"],
+                        quality_matching=cfg.get("quality_matching",False),
+                        sensor=sm.get("sensor_saturation"),features=sm.get("features"))
             except Exception:
                 pass
 

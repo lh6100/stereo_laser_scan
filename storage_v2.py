@@ -10,7 +10,7 @@ import tempfile
 import zipfile
 
 MIB = 1024**2
-MODES = ("research", "standard", "compact")
+MODES = ("research", "standard", "compact", "features")
 PATTERN = re.compile(r"(?:\.partial_)?scan_[0-9]{8}_[0-9]{6}(?:_[0-9]+|_fused(?:_[0-9]+)?)?")
 LOCK = ".storage-protected"
 POLICY = ".storage-policy.json"
@@ -24,9 +24,23 @@ def mode_of(params):
     return mode
 
 
-def required_bytes(count, width, height):
+def video_mode(params):
+    mode = params.get("scan_video", "off")
+    if mode not in ("off", "preview", "record", "both"):
+        raise ValueError("无效的扫描视频模式")
+    return mode
+
+
+def feature_space(count, width, candidates=3):
+    # Two copies during realignment or NPZ export, plus metadata and cycle log.
+    return count * (width * (88*candidates+32)*2 + 4096) + 32*MIB
+
+
+def required_bytes(count, width, height, recording=False, features=False):
     # The pipeline needs both PNG streams until epipolar verification is complete.
-    return math.ceil(count * (width * height * 2.2 + 150000) + 512 * MIB)
+    return math.ceil(count * (width * height * 2.2 + 150000) + 512 * MIB
+                     + (count * 300000 if recording else 0)
+                     + (feature_space(count,width) if features else 0))
 
 
 def capacity(root):
@@ -56,12 +70,16 @@ def estimate(params, limits, free):
         count = 1 + math.floor(span / math.radians(float(params["step_deg"])))
     if not 2 <= count <= 9999:
         return {}
-    need = required_bytes(count, width, height)
+    recording = video_mode(params) in ("record", "both")
+    need = required_bytes(count, width, height, recording, mode_of(params)=="features")
     # Approximate stored size, not the admission test. PNG compression varies with exposure.
     cloud = count * width * 19
     standard = cloud * 2 + count * 700 + math.ceil((span / speed + 12) * 210000)
     expected = dict(research=standard + count * width * height * .60,
-                    standard=standard, compact=cloud + 32768)[mode_of(params)]
+                    standard=standard, compact=cloud + 32768,
+                    features=standard+count*width*120)[mode_of(params)]
+    if recording:
+        expected += (span / speed) * 2100000
     runs = 0 if free <= need else math.ceil((free - need) / expected)
     return dict(count=count, required=need, expected=round(expected), runs=runs)
 
