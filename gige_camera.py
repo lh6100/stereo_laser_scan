@@ -78,6 +78,7 @@ class _GigeFrameMeta(ct.Structure):
         ("received_packets", ct.c_uint32),
         ("expected_packets", ct.c_uint32),
         ("complete", ct.c_uint32),
+        ("offset_y", ct.c_uint32),
     ]
 
 
@@ -342,7 +343,8 @@ class GigECamera:
         self._ctrl_sock.settimeout(1.0)
 
         self._rx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self._rx_sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 16 * 1024 * 1024)
+        # Allow full-resolution bursts during writeback. Linux caps this at rmem_max.
+        self._rx_sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 25 * 1024 * 1024)
         if self.iface:
             self._rx_sock.setsockopt(socket.SOL_SOCKET, _SO_BINDTODEVICE, self.iface.encode("ascii"))
         self._rx_sock.bind((self.host_ip, 0))
@@ -716,10 +718,12 @@ class DualCameraSyncRig:
                     iface, host_ip = discovered[cam.ip]
                     cam.configure_link(iface, host_ip)
         try:
-            self.left.connect()
-            self.right.connect()
-            self.left.start_acquisition()
-            self.right.start_acquisition()
+            for method,stage in (("connect","连接"),("start_acquisition","启动采集")):
+                for side,cam in (("左目",self.left),("右目",self.right)):
+                    try:
+                        getattr(cam,method)()
+                    except Exception as exc:
+                        raise RuntimeError(f"{side} {cam.ip} {stage}失败，网口 {cam.iface or '未识别'}，{exc}") from exc
         except Exception:
             self.close()
             raise

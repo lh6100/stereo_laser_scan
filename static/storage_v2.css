@@ -1,0 +1,30 @@
+#diskPanel {border-color:#344c69}
+.disk-row {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#diskPanel h2 {margin:0}
+#diskSpace,#diskEstimate,.disk-muted {font-size:12px;line-height:1.6;margin-top:6px}
+.disk-muted {color:#a5b3c7}
+#diskEstimate {color:#95d4ff}
+#diskPanel .disk-warning,#storageDialog .disk-warning {color:#ffc36d}
+.disk-meter {height:5px;overflow:hidden;background:#0b111b;border-radius:4px;margin:6px 0 10px}
+#diskBar {height:100%;background:#42b7ae;transition:width .3s}
+#diskPanel.low #diskBar {background:#e7a849}
+#storageDialog {width:min(880px,96vw);max-height:90vh;padding:20px;color:var(--text);
+ background:var(--panel);border:1px solid #384d67;border-radius:12px;font-size:14px;
+ box-shadow:0 20px 70px #0009}
+#storageDialog::backdrop {background:#020713b5}
+#storageTitle {font-size:19px}
+#diskInfo {color:#9ecbff;margin:14px 0}
+#storageDialog input[type=checkbox] {width:auto;accent-color:#42b7ae}
+.disk-tools {justify-content:flex-start;margin:12px 0}
+.disk-tools select {width:auto}
+#diskCount {margin-left:auto;color:#a5b3c7;font-size:13px}
+.disk-scroll {max-height:40vh;overflow:auto;background:#101823;border:1px solid var(--border);border-radius:6px}
+#storageDialog table {border-collapse:collapse;width:100%;text-align:left;font-size:13px;white-space:nowrap}
+#storageDialog th {position:sticky;top:0;background:#233248;color:#b4c6de;font-weight:500}
+#storageDialog th,#storageDialog td {padding:9px 8px;border-bottom:1px solid #263447}
+#storageDialog tbody tr:hover {background:#1d2a3d}
+#storageDialog td:nth-child(2) {font-family:Consolas,monospace}
+#storageDialog .disk-check {flex-direction:row;align-items:center;gap:6px;color:var(--text);font-size:14px}
+#storageDialog .disk-empty {text-align:center;padding:35px 10px;color:#a5b3c7}
+#diskMessage {min-height:20px;color:#9ad8cf;font-size:13px}
+#storageDialog button {white-space:nowrap}

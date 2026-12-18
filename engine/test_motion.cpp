@@ -1,7 +1,32 @@
 #include "motion.hpp"
+#include "feedback.hpp"
+#include <thread>
 #include <cassert>
 #include <cstdio>
 int main(){
+    {
+    v2::FeedbackRing ring;
+    v2::FeedbackSample s;
+    assert(!ring.latest(s));
+    // Pause the writer exactly while the trigger for frame 552 arrives.
+    for(int i=1;i<=551;++i)ring.publish({double(i),.038,6986.252882,23.375});
+    ring.publish({552,.038,6986.253881,23.376},[&]{
+        assert(ring.latest(s) && s.pos==551 && s.valid(6986.253884));
+    });
+    assert(ring.latest(s) && s.pos==552 && s.valid(6986.253884));
+    assert(!s.valid(6986.267) && !s.valid(6986.250));
+    v2::FeedbackRing race;
+    std::atomic<bool> done{false};
+    std::thread writer([&]{
+        for(int i=1;i<=1000000;++i)race.publish({double(i),2.*i,3.*i,4.*i});
+        done=true;
+    });
+    do {
+        if(race.latest(s))assert(s.vel==2*s.pos && s.sample==3*s.pos && s.elapsed==4*s.pos);
+    }while(!done);
+    writer.join();
+    assert(race.latest(s) && s.pos==1000000);
+    }
     const double a=-33*M_PI/180, b=-27*M_PI/180, v=.025;
     v2::Profile path(a,b,v);
     v2::Grid grid{a+.5*v*path.ramp,.06*M_PI/180,b-.5*v*path.ramp};
@@ -35,8 +60,15 @@ int main(){
         constexpr std::int64_t target=8384174946289LL;
         v2::EdgeWindow first(target,period,0);
         assert(first.due==target && first.valid(target));
+        // A 752.74 us wake delay used to miss the 500 us deadline with 120 us lead.
+        constexpr std::int64_t wake_delay=752740;
+        assert(!first.valid(target-120000+wake_delay));
+        assert(first.wake_at()+wake_delay<first.due);
+        assert(!first.valid(first.wake_at()) && !first.valid(first.due-1));
+        assert(first.valid(target+500000) && !first.valid(target+500001));
         v2::EdgeWindow delay(target,period,target-period+236130);
         assert(!delay.valid(target+330) && delay.due==target+36130);
+        assert(delay.wake_at()==delay.due-1000000);
         assert(delay.valid(delay.due) && !delay.valid(target+500001));
         v2::EdgeWindow recover(target+period,period,delay.due+8000);
         assert(recover.due==target+period);

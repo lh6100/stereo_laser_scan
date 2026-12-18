@@ -2,6 +2,9 @@
 from contextlib import contextmanager
 from types import SimpleNamespace
 import csv
+import ctypes as ct
+import hashlib
+import json
 import math
 import os
 import socket
@@ -20,26 +23,47 @@ def performance():
         yield
 
 
-def dump_cycles(path, trace, mit_pmax=None):
+def load_ripple(data):
+    values=json.loads(data)
+    if not isinstance(values,list) or len(values)!=2049 or any(
+            type(x) not in (float,int) or not math.isfinite(x) or abs(x)>.10 or
+            (i and abs(x-values[i-1])>.06) for i,x in enumerate(values)):
+        raise ValueError("Invalid ripple table")
+    return (ct.c_double*2049)(*values)
+
+
+def dump_cycles(path, trace, mit_pmax=None, ripple_log=None):
     fields = [f for f, _ in Cycle._fields_]
     with Path(path).open("x", newline="") as out:
         w = csv.writer(out)
-        w.writerow(["cycle", *fields, "lateness_us", "send_us", "interval_us", "mit_position_code"])
+        w.writerow(["cycle", *fields, "lateness_us", "send_us", "interval_us", "mit_position_code"]+
+                   (["ripple_nm"] if ripple_log is not None else []))
         prev = 0
         for i in range(trace.count):
             c = trace.rows[i]
             w.writerow([i + 1, *(getattr(c, k) for k in fields),
                         (c.wake_ns-c.deadline_ns)/1000, (c.send_end_ns-c.send_start_ns)/1000,
                         (c.wake_ns-prev)/1000 if prev else "",
-                        round((c.target_rad+mit_pmax)*65535/(2*mit_pmax)) if mit_pmax else ""])
+                        round((c.target_rad+mit_pmax)*65535/(2*mit_pmax)) if mit_pmax else ""]+
+                       ([ripple_log[i]] if ripple_log is not None else []))
             prev = c.wake_ns
 
 
+def motor_period(mode, hz):
+    valid = (1000, 500, 250, 200) if mode == "MIT_RT" else (1000,)
+    if type(hz) is not int or hz not in valid:
+        raise ValueError("该控制模式不支持所选电机频率")
+    return 1.0 / hz
+
+
 def run_position(driver, first, last, speed, bounds, duration, output, cancelled,
-                 hooks=None, approach=0.05, *, control_mode="POS_VEL"):
+                 hooks=None, approach=0.05, *, control_mode="POS_VEL", motor_hz=1000,mit_profile="off"):
     if control_mode not in ("POS_VEL", "MIT_RT", "MIT_RT_COUNT"):
         raise ValueError("Invalid control mode")
+    period = motor_period(control_mode, motor_hz)
     mit = control_mode != "POS_VEL"
+    if mit and speed * period * 65535 > 2 * driver.pmax:
+        raise ValueError("MIT position increment exceeds one code per tick")
     requested = 1 if mit else 2
     from motor_driver import check_healthy
     lo, hi = bounds
@@ -51,14 +75,35 @@ def run_position(driver, first, last, speed, bounds, duration, output, cancelled
     if (os.getenv("STEREO_MOTOR_CPU"),os.getenv("STEREO_MOTOR_FIFO")) != ("7","40"):
         raise RuntimeError("Missing motor RT settings")
     lib = _load_library()
-    capacity = math.ceil(duration * 1000) + 2
+    capacity = math.ceil(duration * motor_hz) + 2
     trace = Trace((Cycle*capacity)(),capacity,0)
     path = SimpleNamespace(pos_vel=not mit, mit_rt=mit, fixed_count=control_mode=="MIT_RT_COUNT",
                            trace=trace, engine_hooks=hooks)
-    cfg = Config(first,last,speed,approach,.15,duration,.001,0,0,driver.pmax,
+    cfg = Config(first,last,speed,approach,.15,duration,period,0,0,driver.pmax,
                  driver.vmax,driver.tmax,1,lo,hi,driver.motor_id,True)
     if mit:
         cfg.kp, cfg.kd, cfg.ki_torq, cfg.torq_ff_limit = 400., 1.2, 3., .35
+    info={}
+    if mit_profile!="off":
+        if (mit_profile not in ("ripple","damping","combined") or control_mode!="MIT_RT" or
+            motor_hz!=1000 or speed!=.038 or (lo,hi)!=(-.897803,-.372511) or
+            (driver.pmax,driver.vmax,driver.tmax)!=(12.5,50.,10.) or driver.motor_id!=1):
+            raise ValueError("Unsupported rig or trajectory for MIT profile")
+        if mit_profile in ("damping","combined"):
+            cfg.kd=1.6
+        if mit_profile in ("ripple","combined"):
+            if (first,last)!=(lo,hi):
+                raise ValueError("Ripple map requires the calibrated full sweep")
+            if not hasattr(lib,"motor_mit_ripple"):
+                raise RuntimeError("Update motor library before enabling ripple compensation")
+            data=Path(__file__).with_name("mit_ripple.json").read_bytes()
+            digest=hashlib.sha256(data).hexdigest()
+            if digest!="be663acdf172cf48cd0ac74b46b5a1afb8383af64eaa536a9d715febcd3e2a37":
+                raise ValueError("Unverified MIT ripple map")
+            path.ripple=load_ripple(data)
+            path.ripple_log=(ct.c_double*capacity)()
+            info["table_sha256"]=digest
+        info.update(mit_profile=mit_profile,kp=cfg.kp,kd=cfg.kd)
     dest = Path(output)
     if dest.exists():
         raise FileExistsError(dest)
@@ -125,6 +170,6 @@ def run_position(driver, first, last, speed, bounds, duration, output, cancelled
                         driver.write_register_verified(9,timeout)
     finally:
         if trace.count:
-            dump_cycles(dest,trace,driver.pmax if mit else None)
+            dump_cycles(dest,trace,driver.pmax if mit else None,getattr(path,"ripple_log",None))
     return dict(path.native_timing,mode=control_mode,log=dest.name,cycles=trace.count,
-                governor="performance",timebase="CLOCK_MONOTONIC")
+                governor="performance",timebase="CLOCK_MONOTONIC",**info)

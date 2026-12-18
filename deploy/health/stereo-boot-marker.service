@@ -1,0 +1,11 @@
+[Unit]
+Description=Record shutdown after V2 services have stopped
+After=local-fs.target
+Before=stereo-guard.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/true
+ExecStop=/bin/sh -c 'if [ "$(systemctl is-system-running)" = stopping ]; then /usr/bin/python3 -I -B /usr/local/libexec/stereo-guard.py shutdown; fi'
+[Install]
+WantedBy=multi-user.target

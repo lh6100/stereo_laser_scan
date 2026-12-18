@@ -10,6 +10,7 @@ struct GigeFrameMeta {
     std::uint32_t received_packets;
     std::uint32_t expected_packets;
     std::uint32_t complete;
+    std::uint32_t offset_y;
 };
 
 struct ReconConfigC {
@@ -64,6 +65,12 @@ int32_t stereo_recon_pair(
 void* stereo_recon_ws_create(int32_t,int32_t);
 void stereo_recon_ws_destroy(void*);
 void stereo_recon_free_results(ReconResultC*,int32_t);
+// Caller owns output (rect_h XYZI points) and optional left peak cache.
+// Each cached row contains a count followed by up to three (x,intensity) pairs.
+int32_t stereo_recon_into(void*,const ReconBatchItemC*,const int16_t*,const uint16_t*,
+    const int16_t*,const uint16_t*,const uint8_t*,const uint8_t*,int,int,
+    const double*,const ReconConfigC*,float*,float*,int);
 int gige_rx_pop(void*,GigeFrameMeta*,uint8_t*,int,int);
+uint64_t gige_rx_leaders(void*);
 void gige_rx_get_stats(void*,uint64_t*,uint64_t*,uint64_t*);
 }

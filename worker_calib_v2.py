@@ -62,6 +62,12 @@ def main() -> int:
     signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
     threading.Thread(target=watch_parent, daemon=True).start()
 
+    if "_focus_token" in start_params:
+        from focus_v2 import serve_focus
+        with (BASE / "device.lock").open("a") as lock_f:
+            fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return serve_focus(ch,start_params["_focus_token"],stop_event,_send_msg)
+
     sock_path = RUN / "calib.sock"
     if sock_path.exists():
         sock_path.unlink()

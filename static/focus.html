@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>双目辅助对焦 · NanoPi V2</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/focus.css?v=2">
+<script defer src="/static/focus.js?v=2"></script>
+</head>
+<body>
+<header><div class="wrap top">
+<a href="/" id="back">‹　扫描控制台</a><h1>双目辅助对焦</h1>
+<span class="badge" id="status" role="status">未启动</span>
+<span id="fps">— FPS</span>
+<button class="start" id="start">启动对焦</button><button id="stop" disabled>停止并释放</button>
+</div></header>
+<main class="wrap">
+<div class="controls">
+<label>曝光 <input id="exposure" type="number" min="100" max="150000" step="1" value="60000"> µs</label>
+<label>增益 <input id="gain" type="number" min="0" max="12.7" step=".1" value="6"> dB</label>
+<label>评分区域 <select id="size"><option>96</option><option selected>160</option><option>240</option><option>320</option></select> px</label>
+<button id="center">双目居中</button><button id="clear">清空双目峰值</button>
+</div>
+<p id="tip" aria-live="polite">启动后，在左右全景图上分别点选同一处黑白边缘。缓慢转动调焦环，观察分数峰值。</p>
+<div id="cameras"></div>
+<footer>关光同步取图　·　原图评分 2448 × 2048　·　不启动电机，不保存图像<br>
+评分越高，当前选区边缘越锐利。固定照明、光圈、曝光和选区后再比较。峰值仅保存在本浏览器，换场景请清空峰值。</footer>
+</main>
+<template id="camera">
+<section>
+<div class="title"><span class="channel"></span><h2></h2><span class="signal">等待图像</span><button class="reset">重置峰值</button></div>
+<div class="metrics">
+<div><small>当前清晰度</small><strong class="now">—</strong></div>
+<div><small>历史最高分</small><strong class="best">—</strong></div>
+<div><small>达到峰值</small><strong class="ratio">—</strong></div>
+</div>
+<div class="views">
+<div><div class="sub">全景 <span class="position"></span></div>
+<div class="wide" role="button" tabindex="0"><img alt="" draggable="false"><i></i><span>等待双目预览</span></div></div>
+<div><div class="sub">局部放大 <select class="zoom"><option value="1">1×</option><option selected value="2">2×</option><option value="4">4×</option></select></div>
+<div class="tile"><img alt="" draggable="false"><span>原图选区</span></div></div>
+</div>
+<div class="chart-title"><b>清晰度曲线</b><small class="window">最近 10 秒</small><small class="legend">┄ 历史峰值</small></div>
+<canvas height="108"></canvas>
+<div class="foot"><span class="brightness">灰度 —</span><span class="clip">高光占比 —</span><span class="block">帧号 —</span></div>
+</section>
+</template>
+</body></html>

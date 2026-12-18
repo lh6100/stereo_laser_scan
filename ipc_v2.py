@@ -48,11 +48,11 @@ def _recv_exact(sock, n):
     return bytes(buf)
 
 
-def calib_request(payload, timeout=12.0):
+def calib_request(payload, timeout=12.0, *, focus=False):
     raw = json.dumps(payload, allow_nan=False, separators=(",", ":")).encode("utf-8")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.settimeout(timeout)
-        s.connect(str(RUN / "calib.sock"))
+        s.connect(str(RUN / ("focus.sock" if focus else "calib.sock")))
         s.sendall(struct.pack("!I", len(raw)) + raw)
         hdr = _recv_exact(s, 4)
         (n,) = struct.unpack("!I", hdr)

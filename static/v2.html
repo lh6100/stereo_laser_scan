@@ -70,6 +70,8 @@
     color: #fff; background: #1f4f9c; border: 1px solid #3574d8;
   }
   .nav-btn:hover { opacity: 0.9; }
+  header, header>div { flex-wrap:wrap;row-gap:6px }
+  .nav-btn { white-space:nowrap }
 
   .progress-wrap { background: #0d1219; border-radius: 6px; height: 8px; overflow: hidden; margin-top: 6px; }
   .progress-bar { height: 100%; width: 0%; background: var(--accent); transition: width 0.25s; }
@@ -121,6 +123,7 @@
   }
   .scan-item.active { border-color: var(--accent); }
 </style>
+<link rel="stylesheet" href="/static/storage_v2.css?v=1">
 </head>
 <body>
 <header>
@@ -132,6 +135,8 @@
   </div>
   <div style="display:flex;align-items:center;gap:8px;">
     <span class="badge" id="engineMode">引擎连接中</span>
+    <button type="button" class="btn-sm" id="healthBtn">系统健康</button>
+    <a href="/focus" class="nav-btn">辅助对焦</a>
     <a href="/calib" class="nav-btn">双目标定</a>
     <span id="motorText" class="mono">电机：未查询</span>
     <button class="btn-sm" id="btnPollMotor" onclick="pollMotor()">刷新电机</button>
@@ -139,8 +144,63 @@
   </div>
 </header>
 
+<dialog id="healthPanel" aria-labelledby="healthTitle" style="background:#101a27;color:#e1ecfc;border:1px solid #40536b;border-radius:12px;width:min(440px,88vw);padding:20px">
+  <form method="dialog" style="display:flex;justify-content:space-between;align-items:center">
+    <strong id="healthTitle">系统健康 · NanoPi R6C</strong><button class="btn-sm">关闭</button>
+  </form>
+  <div id="healthBody" style="line-height:1.9;white-space:pre-wrap;font-variant-numeric:tabular-nums;margin-top:14px">读取中…</div>
+  <small style="display:block;color:#aabed2;margin-top:12px">板载电压为采样值。异常中断可能由断电、复位或死机引起。</small>
+</dialog>
+<dialog id="storageDialog" aria-labelledby="storageTitle">
+  <div class="disk-row">
+    <strong id="storageTitle">存储管理</strong>
+    <button class="btn-sm" id="diskClose" type="button">关闭</button>
+  </div>
+  <div id="diskInfo"></div>
+  <div class="disk-row disk-tools">
+    <select id="diskFilter" aria-label="筛选任务">
+      <option value="all">全部 V2 任务</option><option value="raw">含原图</option>
+      <option value="locked">已锁定</option><option value="partial">中断任务</option>
+    </select>
+    <button id="diskReload" class="btn-sm">刷新</button>
+    <span id="diskCount"></span>
+  </div>
+  <div class="disk-scroll">
+    <table><thead><tr>
+      <th><input type="checkbox" id="diskAll" aria-label="全选当前页"></th>
+      <th>任务编号</th><th>类型</th><th>原图</th><th>总计</th><th>保护</th>
+    </tr></thead><tbody id="diskRows"></tbody></table>
+  </div>
+  <div class="disk-row disk-tools">
+    <button class="btn-primary" id="diskDownload">下载 ZIP</button>
+    <button id="diskLock">锁定</button><button id="diskUnlock">解锁</button>
+    <button id="diskDiag">任务诊断</button><button id="diskRecover">恢复点云</button>
+    <button id="diskImages">仅清理原图</button><button class="btn-red" id="diskPartial">删除中断任务</button>
+  </div>
+  <p id="diskMessage" role="status"></p>
+  <div id="diagBox" hidden>
+    <button class="btn-sm" id="diagExport">导出诊断 JSON</button>
+    <pre id="diagText" style="max-height:24vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.6 Consolas,monospace;color:#bbd7ef"></pre>
+  </div>
+  <label class="disk-check"><input id="diskAuto" type="checkbox">低于 20% 时自动清理旧原图</label>
+  <p class="disk-muted">默认关闭。开启后，在新扫描成功时优先清理最早的未锁定科研原图，保留最近 3 组原图。锁定可防止删除记录和清理原图。请先下载重要数据。</p>
+</dialog>
 <div class="main">
   <aside class="sidebar">
+    <div class="card" id="diskPanel">
+      <div class="disk-row"><h2>扫描存储</h2><button id="diskOpen" class="btn-sm">存储管理</button></div>
+      <div id="diskSpace" aria-live="polite">正在读取空间…</div>
+      <div class="disk-meter"><div id="diskBar"></div></div>
+      <label>在线扫描保存模式
+        <select id="save_mode">
+          <option value="research">科研模式 · 保留原图，可再次重建</option>
+          <option value="standard">标准模式 · 点云、日志和参数</option>
+          <option value="compact">精简模式 · 最终点云和参数</option>
+        </select>
+      </label>
+      <div class="disk-muted" id="modeHint"></div>
+      <div id="diskEstimate"></div>
+    </div>
     <div class="card" style="border-color:#368b91">
       <h2>历史图像回放</h2>
       <label>原始扫描<select id="sourceV2"></select></label>
@@ -152,6 +212,10 @@
       <div class="mono" style="margin-top:4px;">默认自动估计并补偿 epipolar_dy</div>
     <div class="progress-wrap"><div class="progress-bar" id="progBar"></div></div>
       <div id="scanMsg" class="mono" style="margin-top:6px;">等待指令</div>
+      <details id="roiReport" hidden style="margin-top:8px">
+        <summary>动态 ROI · 切换与抖动</summary>
+        <div class="mono" id="roiReportBody" style="white-space:pre-wrap;line-height:1.7"></div>
+      </details>
       <div id="integrityBanner" style="display:none;margin-top:6px;padding:6px 8px;border-radius:6px;font-size:12px;line-height:1.45;"></div>
       <p id="v2Info" style="line-height:1.6;color:#8fced0">只读原图，结果另存。参数使用历史记录。</p>
     </div>
@@ -181,11 +245,25 @@
             <option value="roi_1224x1024" data-period-ms="22.5">中心 ROI 1224×1024 · 1×1 · 等时 44.44 fps</option>
             <option value="roi_1224x768" data-period-ms="17.5">高速 ROI 1224×768 · 1×1 · 等时 57.14 fps</option>
             <option value="roi_2448x1024" data-period-ms="22.5">全宽半高 ROI 2448×1024 · 1×1 · 等时 44.44 fps</option>
+            <option value="dynamic_2448x512" data-period-ms="16.6666666667">动态 ROI 2448×512 · 实际角度四段 · 60 fps（试验）</option>
             <option value="roi_1600x1024" data-period-ms="22.5">长线 ROI 1600×1024 · 1×1 · 等时 44.44 fps</option>
             <option value="bin2_full" data-period-ms="41.25" selected>全视野 1224×1024 · 2×2 合并 · 等时 24.24 fps</option>
             <option value="full_res" data-period-ms="44">全分辨率 2448×2048 · 1×1 · 等时 22.73 fps</option>
           </select>
         </label>
+        <div id="roiNote" style="grid-column:span 2;display:none">
+          适用深度约 2–3.5 m，保持原限位与相机安装。切换由电机反馈决定，自动核对两目帧头。<br>
+          <label style="flex-direction:row"><input id="roiDark" type="checkbox" style="width:auto" checked onchange="syncTriggerMode()"> 关光诊断（电机仍会运动，仅验证采集）</label>
+          <label>低速抖动补偿（试验）
+            <select id="mitProfile" autocomplete="off" disabled>
+              <option value="off" selected>关闭 · 原始 MIT_RT</option>
+              <option value="damping">仅增加阻尼 · Kd 1.6</option>
+              <option value="ripple">角度周期补偿 · Kd 1.2</option>
+              <option value="combined">角度周期补偿 + 增加阻尼 · Kd 1.6</option>
+            </select>
+          </label>
+          <small>仅限本机 MIT_RT、0.038 rad/s、原安全限位全程。零位、负载或安装改变后请关闭。刷新页面后默认关闭。</small>
+        </div>
         <div id="customRoiBox" class="grid2" style="grid-column:span 2;display:none;background:#0d1219;border:1px solid var(--border);border-radius:6px;padding:6px 8px;">
           <label>传感器 ROI 宽 (激光线高度)
             <input id="roi_width" type="number" value="1224" min="64" max="2448" step="4" />
@@ -397,7 +475,7 @@
         <label>超分引擎
           <select id="sr_method">
             <option value="rimls">RIMLS 几何曲面超分</option>
-            <option value="npu">RK3588 NPU 4× 超分 (.rknn)</option>
+            <option value="npu">RK3588 三核 NPU 4× 超分（扫描后）</option>
           </select>
         </label>
         <label>超分目标间距 (mm)
@@ -461,8 +539,8 @@
       <label style="flex-direction:row;align-items:center;gap:4px;">点大小
         <input id="ptSize" type="range" min="1" max="8" value="2.5" step="0.5" style="width:72px;" oninput="drawCloud()" />
       </label>
-      <label style="flex-direction:row;align-items:center;gap:4px;">Web降采样(mm)
-        <input id="webVoxelMm" type="number" value="2" min="0" max="50" step="1" style="width:52px;" />
+      <label title="扫描完成后用于网页预览。0 表示关闭体素降采样。超过 120 万点时均匀抽样，原始文件不受影响。" style="flex-direction:row;align-items:center;gap:4px;">Web降采样(mm)
+        <input id="webVoxelMm" type="number" value="0" min="0" max="50" step="1" style="width:52px;" />
       </label>
       <button class="btn-sm" onclick="reloadCurrentCloud()">应用</button>
       <button class="btn-sm" onclick="setView(0, 0)">正视</button>
@@ -522,7 +600,13 @@ let extUint = null, meshVertCount = 0, meshTriCount = 0, meshEdgeCount = 0, mesh
 let meshXyz = null, meshNorm = null, meshRgb = null, meshDepthRgb = null, meshFaces = null, meshUnrolledVerts = 0;
 let gpuCapPoints = 0;
 let liveXyz = null, liveRgb = null, depthRgb = null;
-let liveScanId = null, liveGen = -1, liveCursor = 0, liveFetchInFlight = false;
+let liveScanId = null, liveGen = -1, liveCursor = 0;
+let liveRequest = null, liveFit = 0, cloudVersion = 0;
+function stopLiveCloud() {
+  if (liveRequest) liveRequest.abort();
+  liveRequest = null;
+  ++cloudVersion;
+}
 let camCenter = [0, 0, 2.5], camDist = 2.0, yaw = 0.0, pitch = -0.15, panVec = [0, 0, 0];
 let aPosLoc = -1, aColLoc = -1, aNormLoc = -1;
 let uMvpLoc = null, uPtSizeLoc = null, uAlphaLoc = null, uUseLightingLoc = null, uCamDirLoc = null;
@@ -1066,7 +1150,7 @@ function b64ToBytes(b64) {
 
 function ensureGpuCapacity(minPoints) {
   if (!gl || minPoints <= gpuCapPoints) return;
-  const newCap = Math.max(300000, minPoints * 2);
+  const newCap = Math.max(minPoints, Math.min(1200000, Math.max(300000, minPoints * 2)));
   const nextXyz = new Float32Array(newCap * 3);
   const nextRgb = new Uint8Array(newCap * 3);
   const nextDepth = new Uint8Array(newCap * 3);
@@ -1277,11 +1361,23 @@ function applyCloudColorMode() {
 }
 
 async function pollLiveCloud(scanId) {
-  if (!scanId || liveFetchInFlight) return;
-  liveFetchInFlight = true;
+  if (!scanId || liveRequest) return;
+  if (liveScanId !== scanId) {
+    liveScanId = scanId;
+    liveGen = -1;
+    liveCursor = 0;
+    liveFit = 0;
+  }
+  const req = new AbortController();
+  liveRequest = req;
+  const version = ++cloudVersion;
+  const timeout = setTimeout(() => req.abort(), 6000);
+  let catchUp = false;
   try {
-    const r = await fetch(`/api/scans/live?scan_id=${encodeURIComponent(scanId)}&cursor=${liveCursor}&gen=${liveGen}`);
+    const r = await fetch(`/api/scans/live?scan_id=${encodeURIComponent(scanId)}&cursor=${liveCursor}&gen=${liveGen}`,
+                          {signal:req.signal,cache:"no-store"});
     const d = await r.json();
+    if (version !== cloudVersion || scanId !== currentScanId || d.scan_id !== scanId) return;
     if (!d.ok || !d.active) return;
     if (d.reset || d.gen !== liveGen || liveScanId !== scanId) {
       pointCount = 0;
@@ -1298,6 +1394,8 @@ async function pollLiveCloud(scanId) {
     if (d.delta_points > 0) {
       const xyzChunk = new Float32Array(b64ToBytes(d.xyz_b64).buffer);
       const rgbChunk = b64ToBytes(d.rgb_b64);
+      if (xyzChunk.length !== 3*d.delta_points || rgbChunk.length !== xyzChunk.length ||
+          d.next_cursor !== liveCursor + d.delta_points) throw new Error("点云数据长度或序号异常");
       const wasEmpty = pointCount === 0;
       ensureGpuCapacity(pointCount + d.delta_points);
       if (gl) {
@@ -1311,24 +1409,39 @@ async function pollLiveCloud(scanId) {
       }
       pointCount += d.delta_points;
       liveCursor = d.next_cursor;
+      catchUp = liveCursor < d.total_points;
       camCenter = d.center;
-      if (wasEmpty) {
-        camDist = Math.max(0.6, d.radius * 2.2);
+      const fit = Math.max(0.6, d.radius * 2.2);
+      if (wasEmpty && !liveFit) {
+        camDist = fit;
         setView(0.20, -0.12);
       } else {
+        if (liveFit) camDist = Math.min(20, Math.max(0.15, camDist * fit / liveFit));
         drawCloud();
       }
+      liveFit = fit;
       updateDepthRangeFromBuffer(liveXyz, pointCount, d.z_min_m, d.z_max_m);
       $("cloudTitle").textContent = `${scanId} (实时扫描中...)`;
-      $("cloudStats").textContent = `实时点云生长: ${pointCount.toLocaleString()} 点 | Z=[${d.z_min_m}, ${d.z_max_m}] m`;
+      const sampled = d.stride > 1 ? ` · 每 ${d.stride} 点显示 1 点` : "";
+      $("cloudStats").textContent = `实时显示 ${pointCount.toLocaleString()} 点 · 已重建 ${(d.source_points ?? d.total_points).toLocaleString()} 点${sampled} | Z=[${d.z_min_m}, ${d.z_max_m}] m`;
     }
   } catch (e) {
+    if (version === cloudVersion) $("cloudStats").textContent = "实时点云更新失败，正在重试";
   } finally {
-    liveFetchInFlight = false;
+    clearTimeout(timeout);
+    if (liveRequest === req) liveRequest = null;
+    if (catchUp && version === cloudVersion) requestAnimationFrame(() => {
+      if (version === cloudVersion && currentScanId === scanId) pollLiveCloud(scanId);
+    });
   }
 }
 
 async function loadCloud(scanId, keepView = false) {
+  stopLiveCloud();
+  const version = cloudVersion;
+  liveGen = -1;
+  liveCursor = 0;
+  liveFit = 0;
   currentScanId = scanId;
   if (fittedPlaneScanId !== scanId) {
     fittedPlane = null;
@@ -1343,8 +1456,9 @@ async function loadCloud(scanId, keepView = false) {
   $("btnDownload").disabled = false;
   const voxM = (parseFloat($("webVoxelMm").value) || 0) / 1000.0;
   if (!keepView) $("cloudTitle").textContent = `正在加载 ${scanId} ...`;
-  const r = await fetch(`/api/scans/${encodeURIComponent(scanId)}/cloud?max_points=200000&voxel_m=${voxM}`);
+  const r = await fetch(`/api/scans/${encodeURIComponent(scanId)}/cloud?max_points=1200000&voxel_m=${voxM}`, {cache:"no-store"});
   const d = await r.json();
+  if (version !== cloudVersion || currentScanId !== scanId) return;
   if (!d.ok) {
     $("cloudTitle").textContent = `加载失败: ${d.error}`;
     return;
@@ -1410,7 +1524,8 @@ async function loadCloud(scanId, keepView = false) {
   const dyTag = (typeof d.epipolar_dy_full_px === "number" && (d.epipolar_dy_verified || Math.abs(d.epipolar_dy_full_px) > 0.05))
     ? ` [dy=${d.epipolar_dy_full_px >= 0 ? "+" : ""}${Number(d.epipolar_dy_full_px).toFixed(2)}px]` : "";
   $("cloudTitle").textContent = scanId + dyTag + (d.has_raw_backup ? " [已后处理]" : "") + (hasMesh ? " [含实体网格]" : "");
-  $("cloudStats").textContent = `网页降采样展示: ${d.shown_points.toLocaleString()} / 原始 ${d.raw_points.toLocaleString()} 点 | Z=[${d.z_min_m}, ${d.z_max_m}] m`;
+  const voxelNote = voxM > 0 ? ` · Web降采样 ${Number((voxM*1000).toFixed(2))} mm` : "";
+  $("cloudStats").textContent = `网页显示 ${d.shown_points.toLocaleString()} / 原始 ${d.raw_points.toLocaleString()} 点${voxelNote} | Z=[${d.z_min_m}, ${d.z_max_m}] m`;
   renderScanList();
 }
 
@@ -1967,6 +2082,7 @@ async function restoreRawCloud() {
 function reloadCurrentCloud() { if (currentScanId) loadCloud(currentScanId); }
 function downloadPly() { if (currentScanId) window.location.href = `/api/scans/${encodeURIComponent(currentScanId)}/ply`; }
 const PREF_IDS = [
+  "save_mode",
   "exposure_us", "gain_db", "min_intensity", "min_contrast", "z_min_m", "z_max_m",
   "camera_mode", "trigger_mode", "roi_width", "roi_height", "roi_offset_x", "roi_offset_y",
   "left_deg", "right_deg", "speed_rad_s", "step_deg", "center_mode", "control_mode",
@@ -2010,13 +2126,27 @@ function setExp(v) { $("exposure_us").value = v; savePrefs(); }
 function timedPeriodMs() {
   return Number($("camera_mode").selectedOptions[0].dataset.periodMs);
 }
+function syncMitProfile() {
+  const el = $("mitProfile");
+  el.disabled = $("camera_mode").value !== "dynamic_2448x512" ||
+    $("control_mode").value !== "MIT_RT" || $("center_mode").value !== "limits" ||
+    Number($("speed_rad_s").value) !== 0.038 || $("trigger_mode").value !== "time";
+  if (el.disabled) el.value = "off";
+  return el.value;
+}
 function syncTriggerMode() {
   const ms = timedPeriodMs();
   const choice = $("trigger_mode");
-  choice.options[0].textContent = '等时触发 · ' + ms + ' ms · ' + (1000/ms).toFixed(2) + ' fps';
+  const dynamic = $("camera_mode").value === "dynamic_2448x512";
+  $("roiNote").style.display = dynamic ? "block" : "none";
+  $("btnScan").textContent = dynamic && $("roiDark").checked ? "开始关光诊断（电机运动）" : "开始单程扫描 (左 → 右) 并重建点云";
+  choice.disabled = dynamic;
+  if (dynamic) choice.value = "time";
+  choice.options[0].textContent = '等时触发 · ' + Number(ms.toFixed(3)) + ' ms · ' + (1000/ms).toFixed(2) + ' fps';
   const fixed = choice.value === "time";
   $("angleStepLabel").style.display = fixed ? "none" : "";
   $("step_deg").disabled = fixed;
+  syncMitProfile();
 }
 function onCameraModeChange() {
   syncTriggerMode();
@@ -2037,9 +2167,11 @@ function setDensity(mode, spd, step) {
 function readParams() {
   const mode = $("camera_mode").value;
   const out = {
+    save_mode: $("save_mode").value,
     exposure_us: parseInt($("exposure_us").value, 10),
     gain_db: parseFloat($("gain_db").value),
     camera_mode: mode,
+    roi_dark: mode === "dynamic_2448x512" && $("roiDark").checked,
     min_intensity: parseFloat($("min_intensity").value),
     min_contrast: parseFloat($("min_contrast").value),
     z_min_m: parseFloat($("z_min_m").value),
@@ -2054,6 +2186,7 @@ function readParams() {
     one_way: true,
     center_mode: $("center_mode").value,
     control_mode: $("control_mode").value,
+    mit_profile: syncMitProfile(),
   };
   if (mode === "custom") {
     out.binning = 1;
@@ -2068,6 +2201,7 @@ function readParams() {
 }
 
 function onCenterModeChange() {
+  syncMitProfile();
   const isLim = $("center_mode").value === "limits";
   $("left_deg").disabled = isLim;
   $("right_deg").disabled = isLim;
@@ -2208,6 +2342,8 @@ async function startScan() {
   });
   const d = await r.json();
   if (!d.ok) { alert("启动失败: " + d.error); return; }
+  stopLiveCloud();
+  liveFit = 0;
   currentScanId = d.scan_id;
   liveScanId = d.scan_id;
   liveGen = -1;
@@ -2238,6 +2374,7 @@ async function recomputeScan(scanId) {
 
 function resetLoadedCloudUiIfDeleted(deletedIds) {
   if (!currentScanId || !deletedIds.includes(currentScanId)) return;
+  stopLiveCloud();
   currentScanId = null;
   liveScanId = null;
   liveGen = -1;
@@ -2385,11 +2522,44 @@ async function fuseSelectedScans() {
 }
 
 async function loadScans() {
+  window.v2Storage?.refresh();
+  fetch("/api/v2/sources").then(r=>r.json()).then(data=>{
+    if (!data.ok) return;
+    const prev = $("sourceV2").value;
+    $("sourceV2").replaceChildren(...data.ids.map(id=>new Option(id,id)));
+    if(data.ids.includes(prev)) $("sourceV2").value=prev;
+    if(!data.ids.length) $("runReplay").disabled=true;
+  }).catch(()=>{$("v2Info").textContent="历史目录不可用";});
   const r = await fetch("/api/scans");
   const d = await r.json();
   if (d.ok) { cachedScans = d.scans; renderScanList(); }
 }
 
+function showRoiReport(item, focus=false) {
+  const summary = item?.summary, stats = summary?.roi_stats;
+  if (!stats?.t_trigger_mono?.all) return;
+  const report = $("roiReport");
+  const main = stats.t_trigger_mono, integ = summary.integrity;
+  const lines = [item.scan_id + (summary.roi_dark ? " · 关光诊断" : " · 动态 ROI"),
+    "收齐 " + stats.pairs + "/" + integ.triggers_fired + " 对 · 不完整帧 " + integ.incomplete_frames,
+    "触发间隔 σ " + main.all.sd_us.toFixed(2) + " μs · 最大偏差 " + main.all.max_error_us.toFixed(2) + " μs",
+    "左 / 右间隔 σ " + stats.left_ts_ns.all.sd_us.toFixed(2) + " / " + stats.right_ts_ns.all.sd_us.toFixed(2) + " μs"];
+  const motor = summary.motor_native_timing;
+  if (motor) {
+    const profiles = {off:"关闭", damping:"仅增加阻尼", ripple:"角度周期补偿", combined:"角度周期补偿 + 增加阻尼"};
+    lines.push("低速补偿 " + (profiles[motor.mit_profile || "off"] || "未知") +
+      " · 电机漏周期 " + motor.missed + " · 最大间隔 " + motor.max_interval_ms + " ms");
+  }
+  for (const t of stats.transitions) {
+    lines.push("第 " + t.frame + " 帧 · " + t.decision_deg.toFixed(3) + "° · " + t.trigger_ms.toFixed(6) + " ms",
+      "左 / 右 " + t.left_ms.toFixed(6) + " / " + t.right_ms.toFixed(6) + " ms");
+  }
+  if (!stats.switches) lines.push("本次未跨越窗口边界");
+  $("roiReportBody").textContent = lines.join("\n");
+  report.hidden = false;
+  report.open = true;
+  if (focus) report.scrollIntoView({block:"center"});
+}
 function renderScanList() {
   const el = $("scanList");
   el.innerHTML = "";
@@ -2428,14 +2598,26 @@ function renderScanList() {
         <input type="checkbox" ${isChecked ? "checked" : ""} style="width:auto;margin:0;flex-shrink:0;cursor:pointer;" onclick="onScanCheckClick(event, ${i}, '${s.scan_id}')" title="勾选后可批量删除或融合（支持 Shift 连选）" />
         <div style="min-width:0;">
           <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;"><strong>${s.scan_id}</strong>${tag}${dyTag}${holeTag}${fusedTag}${postTag}${meshTag}</div>
-          <div class="mono">${s.summary?.source_id?.slice(-6) || ""} ${s.summary?.background === "temporal_median"?"扣背景":""} · ${s.pairs}组 | ${pts}点 ${s.summary?.quality?.flags?.length?" · 需复核":""}</div>
+          <div class="mono">${s.has_images?"含原图":s.summary?.save_mode==="compact"?"精简":"无原图"} ${s.summary?.source_id?.slice(-6) || ""} ${s.summary?.background === "temporal_median"?"扣背景":""} · ${s.pairs}组 | ${pts}点 ${s.summary?.quality?.flags?.length?" · 需复核":""}</div>
         </div>
       </div>
       <div style="display:flex;gap:4px;flex-shrink:0;">
         ${s.has_ply ? `<button class="btn-primary btn-sm" onclick="loadCloud('${s.scan_id}')">查看</button>` : ""}
 
-        <button class="btn-red btn-sm" onclick="deleteScan('${s.scan_id}')">删除</button>
+        ${s.protected ? '<span class="badge ok">已锁定</span>' : `<button class="btn-red btn-sm" onclick="deleteScan('${s.scan_id}')">删除</button>`}
       </div>`;
+    if (s.summary?.roi_stats) {
+      const buttons=div.lastElementChild;
+      if (s.summary.roi_dark) {
+        div.querySelector(".mono").textContent="关光诊断 · "+s.summary.roi_stats.pairs+" 对";
+        buttons.querySelector(".btn-primary")?.remove();
+      }
+      const report=document.createElement("button");
+      report.className="btn-primary btn-sm";
+      report.textContent="时序";
+      report.onclick=()=>showRoiReport(s,true);
+      buttons.prepend(report);
+    }
     el.appendChild(div);
   }
 }
@@ -2483,20 +2665,22 @@ async function pollStatus() {
     isUiLocked = locked;
     const phaseNames={idle:"就绪",done:"完成",preparing:"准备中",reconstructing:"重建中",scanning:"扫描中",stopping:"正在停止",cancelled:"已取消",error:"异常"};
     const st = $("statusBadge");
-    st.textContent = s.calib_active ? "calibrating" : (phaseNames[s.phase]||s.phase);
+    st.textContent = s.phase==="focusing" ? "辅助对焦" : s.calib_active ? "双目标定" : (phaseNames[s.phase]||s.phase);
     st.className = "badge " + (locked ? "busy" : (s.phase === "error" ? "err" : "ok"));
 
     $("progBar").style.width = `${s.progress_pct || 0}%`;
-    $("scanMsg").textContent = `${s.message} | ${s.live_enabled?"触发":"读取"} ${s.triggers_fired} · 处理 ${s.pairs_saved}` +
+    $("scanMsg").textContent = s.phase==="focusing" ? "辅助对焦中，请先停止对焦并释放相机" : `${s.message} | ${s.live_enabled?"触发":"读取"} ${s.triggers_fired} · 处理 ${s.pairs_saved}` +
       (s.motor_deg !== null ? ` 电机=${s.motor_deg}°` : "");
     renderIntegrityBanner(s.last_integrity);
     $("hwCamera").hidden=$("hwMotor").hidden=!s.live_enabled;
     const hwLocked = locked || !s.live_enabled;
     $("btnScan").disabled = hwLocked;
+    $("save_mode").disabled = locked;
     $("btnScan").title=s.live_enabled?"点击开始单程扫描":"当前服务仅允许历史回放";
     $("engineMode").textContent=s.phase==="error" && !s.active_scan_id?"连接异常":s.live_enabled?"设备模式":"离线模式";
     $("runReplay").disabled=(s.phase==="error" && !s.active_scan_id)||locked || !$("sourceV2").value;
-    $("v2Info").textContent=s.quality?.flags?.length?"需复核 · "+s.quality.flags.join(" / "):
+    const darkTest=s.message?.startsWith("关光诊断");
+    $("v2Info").textContent=darkTest?"关光诊断只检查采集和时序，不生成点云。":s.quality?.flags?.length?"需复核 · "+s.quality.flags.join(" / "):
       (s.busy?"缓冲峰值 "+(s.queue_peak||0)+" / 16":"只读原图，结果另存。回放采用历史参数。");
     $("btnPreview").disabled = hwLocked;
     $("btnMarkLeft").disabled = hwLocked;
@@ -2529,23 +2713,20 @@ async function pollStatus() {
       renderLaser(s.laser);
     }
 
-    if (s.active_scan_id && (s.phase === "scanning" || s.phase === "reconstructing")) {
+    if (s.busy) $("roiReport").hidden=true;
+    if (!darkTest && s.active_scan_id && (s.phase === "scanning" || s.phase === "reconstructing")) {
       currentScanId = s.active_scan_id;
       pollLiveCloud(s.active_scan_id);
       nextMs = 300;
     } else if (lastPhase !== "done" && s.phase === "done" && s.active_scan_id) {
+      stopLiveCloud();
       const keepView = false;
-      try {
-        const sr = await fetch("/api/v2/sources").then(r=>r.json());
-        if (sr.ok) {
-          const prev = $("sourceV2").value;
-          $("sourceV2").innerHTML = "";
-          for (const id of sr.ids) $("sourceV2").add(new Option(id, id));
-          if (prev) $("sourceV2").value = prev;
-        }
-      } catch (e) {}
       await loadScans();
-      loadCloud(s.active_scan_id, keepView);
+      const item=cachedScans.find(x=>x.scan_id===s.active_scan_id);
+      showRoiReport(item);
+      if (!darkTest && !item?.summary?.roi_dark) loadCloud(s.active_scan_id, keepView).catch(() => {
+        if (currentScanId === s.active_scan_id) $("cloudStats").textContent = "最终点云加载失败，请点击重新加载";
+      });
     }
     lastPhase = s.phase;
   } catch (e) {
@@ -2562,9 +2743,6 @@ window.fetch=(url,options={})=>{
   }
   return nativeFetch(url,options);
 };
-fetch("/api/v2/sources").then(r=>r.json()).then(data=>{
-  for(const id of data.ids) $("sourceV2").add(new Option(id,id));
-}).catch(()=>{$("v2Info").textContent="历史目录不可用";});
 loadPrefs();
 for(const key of ["btnScan","btnPreview","btnMarkLeft","btnMarkRight","btnClearLimit","btnLaserOn","btnLaserOff"]) {
   $(key).disabled=true;
@@ -2575,6 +2753,10 @@ for (const id of PREF_IDS) {
   if (el) {
     el.addEventListener("change", savePrefs);
     el.addEventListener("input", savePrefs);
+    if (id === "control_mode" || id === "speed_rad_s") {
+      el.addEventListener("change", syncMitProfile);
+      el.addEventListener("input", syncMitProfile);
+    }
   }
 }
 window.addEventListener("keydown", (e) => {
@@ -2592,11 +2774,14 @@ window.addEventListener("keyup", (e) => {
 });
 initWebGL();
 renderDepthLegend(null);
+$("mitProfile").value = "off";
 onCameraModeChange();
 onCenterModeChange();
 pollStatus();
 pollMotor();
 loadScans();
 </script>
+<script src="/static/storage_v2.js?v=6"></script>
+<script src="/static/health_v2.js?v=1"></script>
 </body>
 </html>

@@ -572,8 +572,11 @@ class StereoReconstructor:
         pairs: List[Tuple[np.ndarray, np.ndarray]],
         max_shift_full: int = 40,
         roi: Optional[Dict[str, Any]] = None,
+        diagnostics: Optional[Dict[str, Any]] = None,
     ) -> float:
         """Estimate global vertical epipolar misalignment (y_R - y_L in full-res px) across sample pairs."""
+        if diagnostics is not None:
+            diagnostics.update(verified=False, reason="no_pairs", valid_frames=0)
         if not pairs:
             return 0.0
         rot_l0 = apply_rotation(pairs[0][0], self.rotate_left)
@@ -620,7 +623,7 @@ class StereoReconstructor:
                     for i in range(n):
                         if self._accumulate_dy_scores(xl_mat[i], xr_mat[i], h, shifts, total_scores):
                             used += 1
-                    return self._finalize_dy_scores(total_scores, shifts, used, scale_y)
+                    return self._finalize_dy_scores(total_scores, shifts, used, scale_y, diagnostics)
             except Exception:
                 used = 0
                 total_scores.fill(0.0)
@@ -642,7 +645,7 @@ class StereoReconstructor:
             if self._accumulate_dy_scores(xl_arr, xr_arr, h, shifts, total_scores):
                 used += 1
 
-        return self._finalize_dy_scores(total_scores, shifts, used, scale_y)
+        return self._finalize_dy_scores(total_scores, shifts, used, scale_y, diagnostics)
 
     @staticmethod
     def _accumulate_dy_scores(
@@ -677,14 +680,31 @@ class StereoReconstructor:
         shifts: List[int],
         used: int,
         scale_y: float,
+        diagnostics: Optional[Dict[str, Any]] = None,
     ) -> float:
-        if used == 0:
+        # Preserve the legacy numeric API. V2 checks verified separately.
+        info = diagnostics if diagnostics is not None else {}
+        info.update(verified=False, reason="insufficient_frames", valid_frames=int(used))
+        if used == 0 or (diagnostics is not None and used < 4):
+            return 0.0
+        if not np.isfinite(total_scores).all() or not scale_y > 0:
+            info.update(reason="invalid_scores")
             return 0.0
         med = float(np.median(total_scores))
         best_i = int(np.argmax(total_scores))
         peak = float(total_scores[best_i])
+        info.update(peak=peak, median=med)
         if peak < 50.0 or (med > 1e-6 and peak < med * 1.45):
+            info.update(reason="weak_peak")
             return 0.0
+        if diagnostics is not None:
+            if best_i in (0,len(shifts)-1):
+                info.update(reason="search_boundary")
+                return 0.0
+            others = total_scores[np.abs(np.arange(len(shifts))-best_i)>2]
+            if (len(others) and float(others.max()) >= .98*peak) or np.sum(total_scores==peak)>1:
+                info.update(reason="ambiguous_peak")
+                return 0.0
 
         dy_est = float(shifts[best_i])
         if 0 < best_i < len(shifts) - 1:
@@ -693,6 +713,7 @@ class StereoReconstructor:
             if abs(denom) > 1e-6:
                 dy_est += float(np.clip((y0 - y2) / denom, -0.5, 0.5))
         dy_full = dy_est / scale_y
+        info.update(verified=True, reason="ok", raw_dy_px=float(dy_full))
         return 0.0 if abs(dy_full) <= 1.0 else dy_full
 
     def update_config(self, cfg: LaserExtractConfig) -> None:

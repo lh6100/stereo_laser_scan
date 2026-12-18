@@ -12,6 +12,9 @@
 #include <string>
 #include <thread>
 #include <vector>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 #if defined(__linux__)
 #include <pthread.h>
@@ -279,7 +282,23 @@ void extract_peaks_from_rect(
         for (int32_t cand = 0; cand < max_cands; ++cand) {
             int32_t xp = 0;
             float pk = blur[0];
-            for (int32_t x = 1; x < w; ++x) {
+            int32_t begin = 1;
+#if defined(__aarch64__)
+            // Reduce first, then find the first equal maximum. Preserve scalar tie order.
+            if(w>=16){
+                float32x4_t m=vdupq_n_f32(pk);
+                int32_t x=0;
+                for(;x+4<=w;x+=4)m=vmaxq_f32(m,vld1q_f32(blur+x));
+                pk=vmaxvq_f32(m);
+                for(;x<w;++x)pk=std::max(pk,blur[x]);
+                if(pk<thresh)break;
+                const auto p=vdupq_n_f32(pk);
+                while(xp+4<=w && !vmaxvq_u32(vceqq_f32(vld1q_f32(blur+xp),p)))xp+=4;
+                while(xp<w-1 && blur[xp]!=pk)++xp;
+                begin=w;
+            }
+#endif
+            for (int32_t x = begin; x < w; ++x) {
                 if (blur[x] > pk) {
                     pk = blur[x];
                     xp = x;
@@ -334,7 +353,8 @@ void reconstruct_pair_internal(
     const ReconConfigC& cfg,
     ReconWorkspace& ws,
     std::vector<float>& out_xyz,
-    std::vector<float>& out_int
+    std::vector<float>& out_int,
+    float* cache=nullptr, int cache_mode=0
 ) {
     out_xyz.clear();
     out_int.clear();
@@ -343,19 +363,39 @@ void reconstruct_pair_internal(
     }
 
     ws.ensure_dims(rect_w, rect_h);
-    remap_sc2_with_rowmax(
-        item.raw_l, item.raw_lw, item.raw_lh, item.raw_l_stride,
-        map_l1, map_l2, rect_w, rect_h, ws.rect_l.data(), ws.row_max_l.data()
-    );
+    if(cache_mode==2){
+        ws.peaks_l.clear();
+        for(int y=0;y<rect_h;++y){
+            const float* row=cache+7*y;
+            ws.off_l[y]=int(ws.peaks_l.size());
+            ws.cnt_l[y]=int(row[0]);
+            for(int k=0;k<ws.cnt_l[y];++k)ws.peaks_l.push_back({row[1+2*k],row[2+2*k]});
+        }
+    }else{
+        remap_sc2_with_rowmax(
+            item.raw_l, item.raw_lw, item.raw_lh, item.raw_l_stride,
+            map_l1, map_l2, rect_w, rect_h, ws.rect_l.data(), ws.row_max_l.data()
+        );
+        extract_peaks_from_rect(
+            ws.rect_l.data(), ws.row_max_l.data(), valid_l, rect_w, rect_h,
+            cfg, ws, ws.peaks_l, ws.off_l, ws.cnt_l
+        );
+        if(cache_mode==1){
+            for(int y=0;y<rect_h;++y){
+                float* row=cache+7*y;
+                row[0]=float(ws.cnt_l[y]);
+                for(int k=0;k<ws.cnt_l[y];++k){
+                    const auto& peak=ws.peaks_l[ws.off_l[y]+k];
+                    row[1+2*k]=peak.x;row[2+2*k]=peak.intensity;
+                }
+            }
+        }
+    }
     remap_sc2_with_rowmax(
         item.raw_r, item.raw_rw, item.raw_rh, item.raw_r_stride,
         map_r1, map_r2, rect_w, rect_h, ws.rect_r.data(), ws.row_max_r.data()
     );
 
-    extract_peaks_from_rect(
-        ws.rect_l.data(), ws.row_max_l.data(), valid_l, rect_w, rect_h,
-        cfg, ws, ws.peaks_l, ws.off_l, ws.cnt_l
-    );
     extract_peaks_from_rect(
         ws.rect_r.data(), ws.row_max_r.data(), valid_r, rect_w, rect_h,
         cfg, ws, ws.peaks_r, ws.off_r, ws.cnt_r
@@ -686,6 +726,28 @@ int32_t stereo_recon_dy_features(
         th.join();
     }
     return 0;
+}
+
+int32_t stereo_recon_into(void* ptr,const ReconBatchItemC* item,const int16_t* l1,const uint16_t* l2,
+    const int16_t* r1,const uint16_t* r2,const uint8_t* vl,const uint8_t* vr,int w,int h,
+    const double* q,const ReconConfigC* cfg,float* output,float* cache,int mode){
+    if(!ptr || !item || !cfg || !output || mode<0 || mode>2 ||
+       (mode && (!cache || cfg->max_candidates_per_row>3)))return -1;
+    if(mode==2){
+        for(int y=0;y<h;++y){
+            const float n=cache[7*y];
+            if(!(n>=0 && n<=3) || n!=float(int(n)))return -1;
+        }
+    }
+    thread_local std::vector<float> xyz,intensity;
+    reconstruct_pair_internal(*item,l1,l2,r1,r2,vl,vr,w,h,q,*cfg,
+        *static_cast<ReconWorkspace*>(ptr),xyz,intensity,cache,mode);
+    if(intensity.size()>size_t(h) || xyz.size()!=3*intensity.size())return -1;
+    for(size_t i=0;i<intensity.size();++i){
+        std::copy_n(xyz.data()+i*3,3,output+4*i);
+        output[4*i+3]=intensity[i];
+    }
+    return int(intensity.size());
 }
 
 int32_t stereo_recon_pair(

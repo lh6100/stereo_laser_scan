@@ -11,6 +11,10 @@ SENSOR_WIDTH_FULL = 2448
 SENSOR_HEIGHT_FULL = 2048
 
 ROI_PRESETS: Dict[str, Dict[str, Any]] = {
+    "dynamic_2448x512": {
+        "binning": 1, "roi_width": 2448, "roi_height": 512,
+        "min_interval_s": 1.0 / 60,
+    },
     "roi_1224x1024": {
         "binning": 1,
         "roi_width": 1224,

@@ -19,6 +19,8 @@
 
 若上一帧 GPIO 写入返回偏晚，等时线程会等待到距上次返回至少一个周期减 200 微秒的时刻。后续帧沿用原绝对时间表。若无法在原计划后 500 微秒内开始写入，仍停止扫描。frames.csv 中 spacing_wait_us 记录为保证间距追加的计划等待，gpio_write_us 记录写入耗时。
 
+等时线程在允许触发前 1 毫秒唤醒，在 CPU 6 上等待到期，等待期间响应停止请求。提前唤醒不改变触发时刻。若调度超时，服务日志的 wake_delay_us、spin_overrun_us 和 lock_sample_us 分别记录唤醒延迟、最后等待阶段的额外耗时以及获取锁和读取反馈样本的耗时，单位均为微秒。
+
 日志 frames.csv 的 trigger_deadline_mono 是等时触发的计划时刻，t_trigger_mono 为 GPIO 拉高写入返回后的主机时间，单位为秒。manifest.json 的 trigger_stats 记录间隔标准差和最大绝对偏差。等时模式下 grid_missing 对应缺少的时间槽，不代表等角度覆盖。更新时同步编译 libpipeline.so 并更新 worker_v2.py。
 
 ## 当前 Git 部署

@@ -43,6 +43,7 @@ double monotonic_sec() {
 }
 
 struct ActiveFrame {
+    std::uint32_t offset_y = 0;
     std::vector<std::uint8_t> buf;
     std::uint32_t w = 0;
     std::uint32_t h = 0;
@@ -71,6 +72,7 @@ struct RxContext {
     std::atomic<std::uint64_t> flush_req{0};
     std::atomic<std::uint64_t> flush_ack{0};
     std::atomic<std::uint64_t> completed{0};
+    std::atomic<std::uint64_t> leaders{0};
     std::atomic<std::uint64_t> incomplete{0};
     std::atomic<std::uint64_t> stale{0};
 
@@ -229,6 +231,8 @@ void rx_worker(RxContext* ctx) {
                 }
 
                 ActiveFrame af;
+                af.offset_y = read_be32(p + hdr_len + 28);
+                ctx->leaders.fetch_add(1,std::memory_order_release);
                 af.buf = borrow_buf(ctx, bytes_needed);
                 af.w = w;
                 af.h = h;
@@ -287,6 +291,7 @@ void rx_worker(RxContext* ctx) {
                 rf.meta.received_monotonic = af.t_rx;
                 rf.meta.width = af.w;
                 rf.meta.height = af.h;
+                rf.meta.offset_y = af.offset_y;
                 rf.meta.received_packets = af.pkt_count;
                 rf.meta.expected_packets = static_cast<std::uint32_t>(exp_pkts);
                 rf.meta.complete = complete ? 1u : 0u;
@@ -383,6 +388,10 @@ void gige_rx_flush(void* handle) {
         std::chrono::milliseconds(50),
         [ctx, req]() { return ctx->flush_ack.load(std::memory_order_acquire) >= req || ctx->stop.load(std::memory_order_acquire); }
     );
+}
+
+std::uint64_t gige_rx_leaders(void* handle) {
+    return static_cast<RxContext*>(handle)->leaders.load(std::memory_order_acquire);
 }
 
 void gige_rx_get_stats(

@@ -90,6 +90,10 @@ def _load_library():
     library.motor_pos_vel.restype = ct.c_int
     library.motor_mit_rt.argtypes = library.motor_pos_vel.argtypes + [ct.c_int]
     library.motor_mit_rt.restype = ct.c_int
+    if hasattr(library,"motor_mit_ripple"):
+        ptr=ct.POINTER(ct.c_double)
+        library.motor_mit_ripple.argtypes=library.motor_pos_vel.argtypes+[ptr,ct.c_int,ptr]
+        library.motor_mit_ripple.restype=ct.c_int
     return library
 
 
@@ -146,6 +150,10 @@ def _run_thread(library, can_socket, config, status, path, cancelled, report, re
             args = (can_socket.fileno(), native.fileno(), ct.byref(config), ct.byref(initial), ct.byref(timing))
             hooks = getattr(path, "engine_hooks", None)
             if getattr(path, "mit_rt", False):
+                if getattr(path,"ripple",None) is not None:
+                    result.append(library.motor_mit_ripple(*args,hooks,ct.byref(path.trace),
+                                  path.ripple,len(path.ripple),path.ripple_log))
+                    return
                 result.append(library.motor_mit_rt(*args, hooks, ct.byref(path.trace), int(path.fixed_count)))
                 return
             if getattr(path,"pos_vel",False):

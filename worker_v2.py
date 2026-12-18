@@ -1,5 +1,6 @@
 """Per-job calibration and device lifecycle adapter. Native code owns every hot path."""
 from contextlib import contextmanager
+from pathlib import Path
 import csv
 import ctypes as ct
 from dataclasses import asdict
@@ -8,6 +9,9 @@ import json
 import math
 import os
 import shutil
+import storage_v2 as storage
+import stability_v2 as stability
+import faulthandler
 import signal
 import socket
 import subprocess
@@ -17,6 +21,7 @@ import time
 import traceback
 
 import cv2
+import dynamic_roi as droi
 import numpy as np
 from ipc_v2 import BASE, ARCHIVE, CALIB, RESULTS, source
 from reconstruct import LaserExtractConfig, StereoReconstructor, write_ply_xyzrgb
@@ -27,10 +32,17 @@ class Job(ct.Structure):
     _fields_+=[(k,ct.c_double) for k in "step min_dt first last speed exposure".split()]
     _fields_+=[("source",ct.c_char_p),("out",ct.c_char_p)]
     _fields_+=[(k,P) for k in "left right l1 l2 r1 r2 vl vr bg_l bg_r q cfg".split()]
+    _fields_+=[("bank",P),("peaks",P)]
+    _fields_+=[(k,ct.c_int) for k in "bank_frames cache_mode capacity encoders".split()]
+    _fields_+=[(k,P) for k in "stages replay_stages move_roi".split()]
+    _fields_+=[("initial_stage",ct.c_int),("no_light",ct.c_int)]
 
 def library():
     lib=ct.CDLL(str(BASE/"libpipeline.so"))
     for name,ret,args in [
+        ("init_error",ct.c_char_p,[]),
+        ("metrics",None,[P,P]),
+        ("png_pairs",ct.c_int,[P]),
         ("job_size",ct.c_size_t,[]),("start",P,[P]),("hooks",P,[P]),
         ("progress",ct.c_int,[P,P]),("cancel",None,[P]),
         ("finish",ct.c_char_p,[P,P]),("free",None,[P])]:
@@ -69,14 +81,14 @@ def read_dy_cache(calib_sha):
     try:
         data = read(cp)
         val = data.get(calib_sha)
-        if val is not None and math.isfinite(float(val)) and abs(float(val)) <= 40.0:
+        if val is not None and math.isfinite(float(val)) and abs(float(val)) < 4.0:
             return float(val)
     except Exception:
         return None
     return None
 
 def write_dy_cache(calib_sha, dy):
-    if not (math.isfinite(float(dy)) and abs(float(dy)) <= 40.0):
+    if not (math.isfinite(float(dy)) and abs(float(dy)) < 4.0):
         return
     cp = dy_cache_path()
     cp.parent.mkdir(exist_ok=True)
@@ -103,6 +115,24 @@ def estimate_bg(src,n):
 def check(condition,msg):
     if not condition:raise ValueError(msg)
 
+def buffer_budget():
+    """Leave headroom for calibration maps, six workspaces, receive buffers and OS."""
+    mib=1<<20
+    available=next(int(s.split()[1])*1024 for s in Path("/proc/meminfo").read_text().splitlines()
+                   if s.startswith("MemAvailable:"))
+    for line in Path("/proc/self/cgroup").read_text().splitlines():
+        if not line.startswith("0::"):continue
+        root=Path("/sys/fs/cgroup")
+        group=root/line[3:].lstrip("/")
+        while root in group.parents or group==root:
+            try:
+                free=int((group/"memory.max").read_text())-int((group/"memory.current").read_text())
+                available=min(available,free)
+            except (OSError,ValueError):
+                pass
+            group=group.parent
+    return max(0,min(3328*mib,available*3//5,available-1700*mib))
+
 def review(points,counts,dy,source_dy,missed):
     flags=[]
     far=float(np.mean(points[:,2]>7)) if len(points) else 0.
@@ -123,6 +153,7 @@ class Task:
         self.status=dict(active_scan_id=sid,triggers_fired=0,pairs_saved=0,progress_pct=0)
         self.t0=time.monotonic()
         self.live=False
+        self.save_mode="research"
         self.missed=0
         self.timing={}
         self.extra={}
@@ -133,10 +164,45 @@ class Task:
         self.auto_dy=True
         self.measured_dy=None
         self.dy_verified=False
+        self.dy_info=dict(verified=False,reason="not_evaluated")
         self.dy_auto_realigned=False
         self.n=0
         self.lib=library()
         self.stats=(ct.c_int*3)()
+        self.diag={}
+        self.rig=None
+        self.dynamic=False
+        self.switcher=None
+        self.stage_ids=None
+        self.live_slots=0
+        self.native_log=None
+        self.perf={}
+        self.bank=None
+        self.left_cache=None
+        self.recon=None
+        self.bank_valid=0
+        self.has_dark=False
+        self.realign=False
+
+    def checkpoint(self, stage, error=None):
+        path=self.path if self.path.is_dir() else self.final
+        if not self.diag or not path.is_dir():
+            return
+        if error is not None:
+            self.diag["failed_during"]=self.diag.get("stage","initializing")
+        self.diag.update(stage=stage,system=stability.system_info(path),performance=self.perf,
+                         elapsed_s=round(time.monotonic()-self.t0,3),status=self.status.copy(),
+                         epipolar=self.dy_info,progress=list(self.stats),missed=self.missed)
+        if self.rig is not None:
+            self.diag["links"]=stability.links(self.rig)
+        if stage in ("done","error","cancelled"):
+            self.diag["state"]=stage
+            self.diag["cameras"]=stability.cameras(path)
+        if error is not None:
+            self.diag.update(reason=str(error),exception=type(error).__name__,
+                             traceback=traceback.format_exc(),files=stability.evidence(path),
+                             native_log_tail=stability.small_text(path/"native.log"))
+        stability.atomic_json(path/"diagnostics.json",self.diag)
 
     def send(self,phase,msg,final=False,**kwargs):
         self.status.update(ok=phase!="error",phase=phase,message=msg,busy=not final,**kwargs)
@@ -152,6 +218,11 @@ class Task:
         if self.stop.is_set():raise InterruptedError("任务已取消")
 
     def run(self):
+        # Keep non-RT capture/PNG threads away from both hot cores. The pulse
+        # and motor threads set and verify their own masks before operation.
+        mask=os.sched_getaffinity(0)-{6,7}
+        if mask:
+            os.sched_setaffinity(0,mask)
         pkt=self.ch.recv(16384)
         self.live=pkt[:1]==b"L"
         p=json.loads(pkt[1:])
@@ -159,27 +230,136 @@ class Task:
         threading.Thread(target=self.watch,daemon=True).start()
         self.path.mkdir(parents=True,exist_ok=False)
         check(RESULTS.is_dir() and not self.path.is_symlink(),"输出路径无效")
+        self.diag=dict(id=self.sid,state="running",live=self.live,params=p,
+                       pid=os.getpid(),start=stability.system_info(self.path))
+        self.checkpoint("initializing")
+        self.native_log=(self.path/"native.log").open("ab",buffering=0)
+        faulthandler.enable(file=self.native_log)
+        self.stderr_fd=os.dup(2)
+        os.dup2(self.native_log.fileno(),2)
+        self.save_mode=storage.mode_of(p) if self.live else "standard"
         self.send("preparing","校验输入和标定")
         self.check()
         self.lib_hash={f.name:sha(f) for f in BASE.glob("*.so")}
         self.calib_hash=sha(CALIB)
+        self.diag.update(calibration_sha256=self.calib_hash,libraries=self.lib_hash)
+        self.checkpoint("preparing")
         self.job=Job()
         self.job.out=os.fsencode(self.path)
         self.job.pulse=self.job.laser=-1
         self.job.source=b""
-        if self.live:
-            import fcntl
-            with (BASE/"device.lock").open("a") as device:
-                fcntl.flock(device,fcntl.LOCK_EX|fcntl.LOCK_NB)
-                self.capture(p)
-        else:self.replay(p)
-        self.check()
-        self.commit()
+        try:
+            if self.live:
+                import fcntl
+                with (BASE/"device.lock").open("a") as device:
+                    fcntl.flock(device,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                    self.capture(p)
+            else:self.replay(p)
+            self.check()
+            self.checkpoint("commit")
+            self.commit()
+        except Exception:
+            # Capture has already shut down the laser, motor and native workers.
+            if self.bank is not None and self.path.is_dir():
+                try:self.spill_raw()
+                except Exception as exc:self.perf["spill_error"]=str(exc)
+            raise
+
+    def spill_raw(self):
+        if self.bank is None:return
+        start=time.monotonic()
+        def put(path,im):
+            tmp=path.with_suffix(".part.png")
+            if path.is_file() and path.stat().st_size:return
+            check(cv2.imwrite(str(tmp),im),"原图回存失败")
+            tmp.replace(path)
+        for side in ("left","right"):(self.path/side).mkdir(exist_ok=True)
+        if self.has_dark and not self.dynamic:
+            for side,im in zip(("left","right"),self.bank[-1]):
+                put(self.path/f"background_{side}.png",im)
+        for i in range(self.bank_valid):
+            for side,im in zip(("left","right"),self.bank[i]):
+                put(self.path/side/f"{i+1:04d}.png",im)
+            self.perf["spill_pairs"]=i+1
+        self.perf["spill_s"]=round(time.monotonic()-start,4)
+
+    def prepare_buffers(self):
+        j=self.job
+        start=time.monotonic()
+        budget=buffer_budget()
+        pair_bytes=2*j.w*j.h
+        cache_bytes=self.n*j.rh*7*4
+        check(0<self.n<=9999,"无效帧数")
+        self.perf["budget_mib"]=budget>>20
+        if self.auto_dy and self.cfg.max_candidates_per_row<=3 and cache_bytes<=min(budget//8,128<<20):
+            try:
+                self.left_cache=np.empty((self.n,j.rh,7),np.float32)
+                j.peaks=self.left_cache.ctypes.data
+                j.capacity=self.n
+                j.cache_mode=1
+                budget-=cache_bytes
+            except MemoryError:
+                self.left_cache=None
+        j.slots=min(512,max(j.workers,self.n+4))
+        if pair_bytes*(self.n+1)<=budget:
+            try:
+                self.bank=np.empty((self.n+1,2,j.h,j.w),np.uint8)
+                self.bank.fill(0)
+                j.bank=self.bank.ctypes.data
+                j.bank_frames=self.n
+            except MemoryError:
+                self.bank=None
+        if j.no_light:check(self.bank is not None,"关光诊断内存不足，请缩短行程")
+        if self.save_mode=="research" or self.bank is None:j.encoders=4
+        if self.bank is None:
+            j.slots=min(j.slots,budget//pair_bytes)
+            check(j.slots>=min(64,self.n+4) and j.slots>=j.workers,"可用内存不足，请缩短扫描或降低分辨率")
+        self.perf.update(raw_path="png" if self.save_mode=="research" else ("ram" if j.bank else "png_fallback"),
+                         raw_mib=round(((self.n+1) if j.bank else j.slots)*pair_bytes/2**20,1),
+                         buffer_s=round(time.monotonic()-start,4))
 
     def _estimate_scan_dy(self, img_dir, n, bg_pair=None):
         if n < 5:
             return None
         ids = np.unique(np.linspace(1, n, min(n, 12), dtype=int))
+        est=self._estimate_subset(img_dir,ids,bg_pair,self.dy_info)
+        # A second, disjoint set must support a change before a costly live replay.
+        if self.live and n>=24 and est is not None and abs(est-self.dy)>0.6:
+            remaining=np.setdiff1d(np.arange(1,n+1),ids)
+            others=remaining[((np.arange(12)+.5)*len(remaining)/12).astype(int)]
+            info=self.dy_info["crosscheck"]={}
+            self.check()
+            second=self._estimate_subset(img_dir,others,bg_pair,info)
+            if second is None or abs(est-second)>1.0:
+                self.dy_info.update(verified=False,reason="inconsistent_subsets")
+                return None
+        return est
+
+    def _estimate_subset(self,img_dir,ids,bg_pair,info):
+        info["samples"]=[int(i) for i in ids]
+        if self.dynamic:
+            # Use full-frame coordinates for the small epipolar verification sample.
+            pairs=[]
+            refs={}
+            for i in ids:
+                stage=int(self.stage_ids[int(i)-1])
+                pair=[]
+                for k,side in enumerate(("left","right")):
+                    im=self.bank[int(i)-1,k] if self.bank is not None else cv2.imread(str(img_dir/side/f"{i:04d}.png"),0)
+                    if im is None:raise ValueError("动态 ROI 原图缺失")
+                    if self.job.dark_reference:
+                        if (stage,k) not in refs:
+                            refs[stage,k]=cv2.imread(str(img_dir/f"background_{stage}_{side}.png"),0)
+                        im=cv2.subtract(im,refs[stage,k])
+                    y=droi.PLAN[stage][1+k]
+                    full=np.zeros((2048,2448),np.uint8)
+                    full[y:y+512]=im
+                    pair.append(full)
+                pairs.append(tuple(pair))
+            if self.recon is None:self.recon=StereoReconstructor(str(CALIB),self.cfg)
+            est=float(self.recon.estimate_epipolar_dy(pairs,roi=None,diagnostics=info))
+            return est if info.get("verified") and math.isfinite(est) and abs(est)<=40 else None
+        if self.has_dark and self.bank is not None:bg_pair=self.bank[-1]
         if bg_pair is None:
             bgl = img_dir / "background_left.png"
             bgr = img_dir / "background_right.png"
@@ -190,8 +370,11 @@ class Task:
                     bg_pair = (la0, ra0)
         pairs = []
         for i in ids:
-            la = cv2.imread(str(img_dir / "left" / f"{int(i):04d}.png"), 0)
-            ra = cv2.imread(str(img_dir / "right" / f"{int(i):04d}.png"), 0)
+            if self.bank is not None:
+                la,ra=self.bank[int(i)-1]
+            else:
+                la = cv2.imread(str(img_dir / "left" / f"{int(i):04d}.png"), 0)
+                ra = cv2.imread(str(img_dir / "right" / f"{int(i):04d}.png"), 0)
             if la is None or ra is None:
                 continue
             if bg_pair is not None and la.shape == bg_pair[0].shape and ra.shape == bg_pair[1].shape:
@@ -200,8 +383,10 @@ class Task:
             pairs.append((la, ra))
         if len(pairs) < 4:
             return None
-        recon = StereoReconstructor(str(CALIB), self.cfg)
-        est = float(recon.estimate_epipolar_dy(pairs, roi=self.roi))
+        if self.recon is None:self.recon=StereoReconstructor(str(CALIB),self.cfg)
+        est = float(self.recon.estimate_epipolar_dy(pairs, roi=self.roi, diagnostics=info))
+        if not info.get("verified"):
+            return None
         if not math.isfinite(est) or abs(est) > 40.0:
             return None
         return est
@@ -213,7 +398,11 @@ class Task:
         realign_dir = self.path / ".realign"
         realign_dir.mkdir(exist_ok=True)
         bg_loaded = None
-        if self.job.dark_reference:
+        if self.dynamic:
+            bg_loaded=None
+        elif self.has_dark and self.bank is not None:
+            bg_loaded=list(self.bank[-1])
+        elif self.job.dark_reference:
             bgl = cv2.imread(str(self.path / "background_left.png"), 0)
             bgr = cv2.imread(str(self.path / "background_right.png"), 0)
             if bgl is not None and bgr is not None:
@@ -222,6 +411,8 @@ class Task:
         orig_pulse, orig_laser = self.job.pulse, self.job.laser
         try:
             self.live = False
+            self.realign=True
+            self.job.cache_mode=2 if self.left_cache is not None else 0
             self.src = orig_path
             self.path = realign_dir
             self.bg = bg_loaded
@@ -234,6 +425,7 @@ class Task:
             with self.pipeline():
                 pass
         finally:
+            self.realign=False
             self.path, self.live, self.src, self.bg = orig_path, orig_live, orig_src, orig_bg
             self.job.pulse, self.job.laser = orig_pulse, orig_laser
             self.job.source = b""
@@ -272,6 +464,11 @@ class Task:
             check(r.get("trigger_index",i)==i,"原始帧序不连续")
             check(r.get("left_complete",True) and r.get("right_complete",True),f"第 {i} 对图像原始数据包不完整")
         self.roi=self.extra.get("camera_roi")
+        self.dynamic=bool(self.extra.get("dynamic_roi"))
+        if self.dynamic:
+            check(self.calib_hash==self.extra.get("calibration_sha256")==droi.CALIB_SHA,"动态 ROI 标定不匹配")
+            self.stage_ids=droi.sequence(self.extra["records"])
+            self.job.dark_reference=int(self.extra.get("background")=="dark_mean_3")
         im=cv2.imread(str(self.src/"left"/"0001.png"),0)
         check(im is not None,"首帧不可读")
         self.job.h,self.job.w=im.shape
@@ -279,7 +476,7 @@ class Task:
         self.cfg.voxel_size_m=0
         self.source_dy=float(b.get("epipolar_dy_full_px") or 0)
         check(math.isfinite(self.source_dy) and abs(self.source_dy)<=40,"无效极线偏移")
-        if p.get("background"):self.bg=estimate_bg(self.src,self.n)
+        if p.get("background") and not self.dynamic:self.bg=estimate_bg(self.src,self.n)
         if p.get("zero_dy"):
             self.auto_dy=False
             self.dy=0.
@@ -289,12 +486,13 @@ class Task:
             check(math.isfinite(self.dy) and abs(self.dy)<=40,"无效极线偏移")
         else:
             self.auto_dy=True
+            before=time.monotonic()
             est_dy=self._estimate_scan_dy(self.src,self.n,bg_pair=self.bg)
+            self.perf["epipolar_s"]=round(time.monotonic()-before,4)
             if est_dy is not None:
                 self.dy=est_dy
                 self.measured_dy=est_dy
                 self.dy_verified=True
-                write_dy_cache(self.calib_hash,est_dy)
             else:
                 self.dy=self.source_dy
         self.extra["source_scan"]=self.src.name
@@ -305,17 +503,32 @@ class Task:
 
     @contextmanager
     def pipeline(self):
+        begin=time.monotonic()
         j=self.job
         j.rw,j.rh=j.h,j.w
+        if self.dynamic:j.rw=1024
         check(0<j.w<=2448 and 0<j.h<=2048,"图像尺寸错误")
         j.workers = 6
-        j.slots = 280 if (self.live and j.w * j.h >= 2_000_000) else (128 if self.live else 32)
-        if self.live and j.clocked:
-            # Buffer the whole normal sweep when TF card writeback stalls.
-            j.slots=max(j.slots,min(512,self.n+4))
-        recon=StereoReconstructor(str(CALIB),self.cfg)
+        if self.live:self.prepare_buffers()
+        else:j.slots=18
+        info=self.perf["realign" if self.realign else "pipeline"]=dict(
+            workers=j.workers,slots=j.slots,encoders=j.encoders if self.live else 0,
+            left_cache=("off","store","reuse")[j.cache_mode])
+        maps=time.monotonic()
+        if self.recon is None:self.recon=StereoReconstructor(str(CALIB),self.cfg)
+        recon=self.recon
         recon.set_epipolar_dy(self.dy)
-        b=recon.get_bundle((j.rw,j.rh),roi=self.roi)
+        if self.dynamic:
+            b=recon.get_bundle((2048,2448))
+            stages,keep_alive=droi.maps(b)
+            j.stages=ct.addressof(stages)
+            if self.live:
+                j.move_roi=ct.cast(self.switcher.callback,P).value
+            else:
+                check(len(self.stage_ids)==j.frames,"动态 ROI 帧数不匹配")
+                j.replay_stages=self.stage_ids.ctypes.data
+        else:
+            b=recon.get_bundle((j.rw,j.rh),roi=self.roi)
         cfg=recon._build_native_config(b)
         j.cfg=ct.addressof(cfg)
         for k,name in zip(["l1","l2","r1","r2","vl","vr","q"],
@@ -325,18 +538,32 @@ class Task:
             check(all(x.shape==(j.h,j.w) for x in self.bg),"背景尺寸不一致")
             j.bg_l,j.bg_r=[x.ctypes.data for x in self.bg]
         self.check()
+        init=time.monotonic()
+        info["maps_s"]=round(init-maps,4)
+        if self.live:self.perf["prepare_s"]=round(init-self.t0,4)
         ptr=self.lib.engine_start(ct.byref(j))
-        check(ptr,"引擎初始化失败")
+        if not ptr:
+            raise RuntimeError("引擎初始化失败 · "+(self.lib.engine_init_error() or b"unknown").decode(errors="replace"))
+        ready=time.monotonic()
+        info["start_s"]=round(ready-init,4)
+        if self.live:self.has_dark=bool(j.dark_reference)
         complete=threading.Event()
         def monitor():
             while not complete.wait(.075):
                 if self.stop.is_set():self.lib.engine_cancel(ptr)
                 self.lib.engine_progress(ptr,self.stats)
                 n,w,q=self.stats
-                self.send("scanning" if self.live else "reconstructing",
-                          "在线单程扫描" if self.live else "离线重建 · "+self.src.name,
-                          triggers_fired=n,pairs_saved=w,queue_peak=q,
-                          progress_pct=min(97,round(w*97/max(self.n,1))))
+                saving=self.live and j.encoders>0
+                saved=self.lib.engine_png_pairs(ptr) if saving else 0
+                msg="在线单程扫描" if self.live else "离线重建 · "+self.src.name
+                if j.no_light:msg="关光诊断 · 实际角度分段 ROI"
+                if self.realign:msg=f"极线补偿重算 {w}/{self.n} 对"
+                if saving:msg+=f" · 原图已写入 {saved}/{self.n} 对"
+                draining=self.live and j.clocked and n>=self.n
+                if draining:msg=msg.replace("在线单程扫描","采集完成，处理剩余队列")
+                self.send("scanning" if self.live and not draining else "reconstructing",msg,
+                          triggers_fired=self.n if self.realign else n,pairs_saved=w,queue_peak=q,
+                          progress_pct=97 if self.realign else min(96,round(w*96/max(self.n,1))))
         t=threading.Thread(target=monitor)
         t.start()
         try:
@@ -349,7 +576,21 @@ class Task:
                 self.lib.engine_cancel(ptr)
             finally:
                 missed = ct.c_int()
+                returned=time.monotonic()
                 error = self.lib.engine_finish(ptr, ct.byref(missed))
+                finished=time.monotonic()
+                values=(ct.c_double*10)()
+                self.lib.engine_metrics(ptr,values)
+                if self.live and j.bank:self.bank_valid=int(values[0])
+                info.update(received=int(values[0]),png_pairs=int(values[1]),png_peak=int(values[2]),
+                            recon_peak=int(values[3]),decode_sum_s=round(values[4],4),
+                            recon_sum_s=round(values[5],4),png_sum_s=round(values[6],4),
+                            publish_s=round(values[7],4),first_result_s=round(values[8],4),
+                            capture_span_s=round(values[9],4),wall_s=round(finished-begin,4),
+                            run_s=round(finished-ready,4))
+                if self.live:
+                    info.update(motion_s=round(returned-ready,4),drain_s=round(finished-returned,4))
+                    self.diag["udp"]=stability.socket_stats(self.rig)
                 # A second offline pass for epipolar alignment has no trigger grid.
                 if self.live:
                     self.missed = missed.value
@@ -370,12 +611,21 @@ class Task:
 
     def capture(self,p):
         from scanner import load_motor_limits, resolve_sweep_bounds, _load_dm_modules
-        from pos_vel import run_position
+        from pos_vel import run_position, motor_period
         from config import camera_config_from_params, ROI_PRESETS, timed_period_s, check_timed_roi
         from trigger_gpio import LaserTtlController,GpioTrigger
         from gige_camera import DualCameraSyncRig
         check(subprocess.run(["systemctl","is-active","stereo-laser-web.service"],capture_output=True).stdout.strip()==b"inactive","旧扫描服务未停止，拒绝接管")
         mode = p.get("control_mode", "MIT_RT")
+        motor_hz = p.get("motor_hz", 1000)
+        profile=p.get("mit_profile","off")
+        check(profile=="off" or (profile in ("ripple","damping","combined") and mode=="MIT_RT" and
+              p.get("center_mode")=="limits" and motor_hz==1000 and float(p.get("speed_rad_s",0))==.038 and
+              p.get("camera_mode")==droi.MODE and p.get("trigger_mode","time")=="time"),
+              "补偿仅适用于 MIT_RT 1000 Hz、动态 ROI 等时触发、0.038 rad/s 及原限位全程")
+        period = motor_period(mode, motor_hz)
+        check(motor_hz == 1000 or p.get("trigger_mode","time") == "time",
+              "对照频率仅用于等时触发")
         check(mode in ("MIT_RT","MIT_RT_COUNT","POS_VEL") and p.get("one_way",True) is True,
               "请使用单程 MIT_RT、MIT_RT_COUNT 或 POS_VEL")
         check(p.get("camera_mode") in ROI_PRESETS,"请选择已验证的相机 ROI")
@@ -391,13 +641,24 @@ class Task:
             check(math.isfinite(self.dy) and abs(self.dy)<=40,"无效极线偏移")
         else:
             self.auto_dy=True
-            cached_dy=read_dy_cache(self.calib_hash)
+            self.dy_key=self.calib_hash+":"+p["camera_mode"]
+            cached_dy=read_dy_cache(self.dy_key)
             self.dy=cached_dy if cached_dy is not None else 0.
         self.source_dy=self.dy
         j.dark_reference=int(p.get("dark_reference") is True)
         trigger_mode=p.get("trigger_mode","time")
         check(trigger_mode in ("time","angle"),"触发模式无效")
         j.clocked=int(trigger_mode=="time")
+        self.dynamic=p["camera_mode"]==droi.MODE
+        if self.dynamic:
+            check(self.calib_hash==droi.CALIB_SHA,"动态 ROI 已更换标定，需要重新核对角度窗口表")
+            check(j.clocked and cam.exposure_us<=9000,"动态 ROI 仅支持等时触发，曝光不超过 9000 μs")
+            check(type(p.get("roi_dark",True)) is bool,"关光诊断参数错误")
+            j.no_light=int(p.get("roi_dark",True))
+            if j.no_light:
+                self.auto_dy=False
+                self.save_mode="standard"
+            self.diag.update(dynamic_roi=droi.PLAN,roi_dark=bool(j.no_light))
         j.min_dt=timed_period_s(p["camera_mode"]) if j.clocked else max(minimum,float(p.get("min_interval_s") or minimum))
         j.speed=float(p.get("speed_rad_s",.025))
         j.step=j.speed*j.min_dt if j.clocked else math.radians(float(p.get("step_deg",.06)))
@@ -420,6 +681,9 @@ class Task:
         Driver,*_=_load_dm_modules("/home/pi/dm-j4310-socketcan")
         drv=Driver(channel="can0",motor_id=1,feedback_id=0,motor_type="4310")
         rig=DualCameraSyncRig(cam)
+        self.rig=rig
+        self.diag.update(motor_hz=motor_hz,control_mode=mode,trigger_period_s=j.min_dt)
+        self.checkpoint("connecting")
         rig.left.engine_consumer=rig.right.engine_consumer=True
         try:
             drv.connect()
@@ -427,6 +691,9 @@ class Task:
             left,right=float(p.get("left_deg",-15)),float(p.get("right_deg",15))
             check(math.isfinite(left) and math.isfinite(right) and left<right,"角度无效")
             j.first,j.last,center,bounds=resolve_sweep_bounds(initial.pos,left,right,p["center_mode"],limits)
+            if self.dynamic:
+                j.initial_stage=droi.initial(j.first)
+                droi.initial(j.last)
             pos_tol = 0.005
             check(
                 bounds[0] - pos_tol <= initial.pos <= bounds[1] + pos_tol,
@@ -438,17 +705,25 @@ class Task:
                 cruise_time=(j.last-j.first)/j.speed-.35
                 self.n=1+math.floor((cruise_time-.0045-j.exposure)/j.min_dt)
                 check(2<=self.n<10000,"无效等时采集长度")
-            period=.001
             duration=(j.last-j.first)*2/j.speed+(bounds[1]-bounds[0])/.05+10
             with rig, GpioTrigger(128,.0003) as trigger:
                 self.roi=rig.roi_summary()
+                if self.dynamic:
+                    self.switcher=droi.Switcher(rig)
+                    self.diag["roi_writes"]=self.switcher.log
+                    for k,side in enumerate(("left","right")):
+                        self.roi[side]["offset_y"]=droi.PLAN[j.initial_stage][k+1]
                 j.w,j.h=self.roi["width"],self.roi["height"]
                 if j.clocked:
                     check_timed_roi(p["camera_mode"],self.roi)
                 check((j.w,j.h)==(rig.right.width,rig.right.height),"双目尺寸不一致")
-                check(shutil.disk_usage(self.path).free>self.n*(j.w*j.h*2.2+150000)+512*1024**2,"磁盘空间不足")
+                required=storage.required_bytes(self.n,j.w,j.h)
+                free=shutil.disk_usage(self.path).free
+                check(free>required,f"磁盘空间不足，临时采集需要 {required/1024**3:.2f} GiB，当前可用 {free/1024**3:.2f} GiB")
                 for side in ("left","right"):(self.path/side).mkdir()
                 j.left,j.right=rig.left._native_rx_handle,rig.right._native_rx_handle
+                self.diag.update(expected_pairs=self.n,roi=self.roi,actual_bounds_rad=[j.first,j.last])
+                self.checkpoint("capture")
                 check(j.left and j.right,"原生采集未启动")
                 j.pulse=trigger._fd
                 with open("/sys/class/gpio/gpio129/value","r+b",buffering=0) as ttl:
@@ -459,28 +734,39 @@ class Task:
                             return self.stop.is_set() or bool(self.lib.engine_progress(ptr,(ct.c_int*3)()))
                         self.check()
                         self.timing=run_position(drv,j.first,j.last,j.speed,bounds,duration,
-                                                 self.path/"motor_cycles.csv",abort,hooks,control_mode=mode)
+                                                 self.path/"motor_cycles.csv",abort,hooks,control_mode=mode,
+                                                 motor_hz=motor_hz,mit_profile=profile)
                         check(not abort(),"采集错误或已停止")
                 self.extra=dict(camera_config=asdict(cam),camera_roi=self.roi,binning=cam.binning,
                     motor_backend="cpp",control_mode=mode,step_deg=math.degrees(j.step),speed_rad_s=j.speed,
                     motor_native_timing=self.timing,actual_bounds_rad=[j.first,j.last],center_rad=center,
-                    period_s=period,min_interval_s=j.min_dt,trigger_mode=trigger_mode,
+                    period_s=period,motor_hz=motor_hz,min_interval_s=j.min_dt,trigger_mode=trigger_mode,
                     trigger_period_s=j.min_dt if j.clocked else None,
                     timed_count=self.n if j.clocked else None,
                     packet_sizes=[rig.left.packet_size,rig.right.packet_size])
+                if self.dynamic:
+                    self.extra.update(dynamic_roi=droi.PLAN,roi_dark=bool(j.no_light),roi_writes=self.switcher.log)
         finally:
+            if self.switcher:self.switcher.close()
             try:laser.set_state(False)
             finally:drv.close()
 
     def commit(self):
+        start=time.monotonic()
         n,w,q=self.stats
         live_q=int(q)
+        self.live_slots=self.job.slots
         check(n==w and n>0,"未完成全部帧")
         self.send("reconstructing","核对帧序与极线误差",triggers_fired=n,pairs_saved=w,progress_pct=96)
         with (self.path/"frames.csv").open() as f:rows=list(csv.DictReader(f))
         check(len(rows)==n and all(int(r["trigger_index"])==i for i,r in enumerate(rows,1)),"帧序错误")
         counts=[int(r["points"]) for r in rows]
         if self.live:
+            verify=time.monotonic()
+            if self.dynamic:
+                self.stage_ids=droi.sequence(rows)
+                self.extra["roi_stats"]=droi.statistics(rows)
+                self.diag["roi_stats"]=self.extra["roi_stats"]
             if self.job.clocked:
                 check(n==self.n and self.missed==0,"等时触发序列不完整")
                 dt=np.diff([float(r["t_trigger_mono"]) for r in rows])
@@ -490,14 +776,21 @@ class Task:
                     max_gpio_write_us=max(float(r["gpio_write_us"]) for r in rows),
                     max_error_us=float(np.max(np.abs(dt-self.job.min_dt))*1e6),cpu=6,fifo=30,
                     cadence="CLOCK_MONOTONIC absolute",count=n)
-            for side in ("left","right"):
-                check(all((self.path/side/f"{i:04d}.png").stat().st_size>0 for i in range(1,n+1)),"图像未完整保存")
+            if self.bank is not None:
+                check(self.bank_valid==n and n<=self.job.bank_frames,"内存图像数不一致")
+            if self.bank is None or self.save_mode=="research":
+                for side in ("left","right"):
+                    check(all((self.path/side/f"{i:04d}.png").stat().st_size>0 for i in range(1,n+1)),"图像未完整保存")
+            self.perf["verify_s"]=round(time.monotonic()-verify,4)
             if self.auto_dy and n>=5 and int(np.count_nonzero(counts))>=5:
+                before=time.monotonic()
                 est_dy=self._estimate_scan_dy(self.path,n)
+                if self.dy_info.get("reason")=="inconsistent_subsets":
+                    self.measured_dy=self.dy_info.get("raw_dy_px")
+                self.perf["epipolar_s"]=round(time.monotonic()-before,4)
                 if est_dy is not None:
                     self.measured_dy=est_dy
                     self.dy_verified=True
-                    write_dy_cache(self.calib_hash,est_dy)
                     if abs(est_dy-self.dy)>0.6:
                         self._realign_live_output(n)
                         with (self.path/"frames.csv").open() as f:rows=list(csv.DictReader(f))
@@ -521,7 +814,7 @@ class Task:
         if not self.live and self.extra.get("source_triggers")!=n:
             qc["flags"].append("历史触发与保存数量不一致")
             qc["allow_fusion"]=False
-        if self.live and not self.dy_verified:
+        if not self.dy_verified:
             qc["flags"].append("未独立验证当次极线误差")
             qc["allow_fusion"]=False
         if not self.live and self.bg:
@@ -529,8 +822,15 @@ class Task:
             qc["allow_fusion"]=False
         integrity=dict(ok=True,triggers_fired=n,pairs_saved=w,left_complete=w,right_complete=w,
                        incomplete_frames=0,dropped_stale=0,resync_count=0,pair_errors=0)
-        write_ply_xyzrgb(str(self.path/"measured.ply"),data[:,:3],data[:,3])
-        shutil.copyfile(self.path/"measured.ply",self.path/"pointcloud.ply")
+        actual=self.save_mode if len(data) or not self.live or self.job.no_light else "research"
+        if self.live and not len(data) and not self.job.no_light:self.spill_raw()
+        export=time.monotonic()
+        if actual=="compact":
+            write_ply_xyzrgb(str(self.path/"pointcloud.ply"),data[:,:3],data[:,3])
+        else:
+            write_ply_xyzrgb(str(self.path/"measured.ply"),data[:,:3],data[:,3])
+            shutil.copyfile(self.path/"measured.ply",self.path/"pointcloud.ply")
+        self.perf["export_s"]=round(time.monotonic()-export,4)
         check(sha(CALIB)==self.calib_hash,"任务期间标定文件变化")
         snapshots=RESULTS/".calibration"
         snapshots.mkdir(exist_ok=True)
@@ -550,19 +850,65 @@ class Task:
             elapsed_s=round(time.monotonic()-self.t0,3),integrity=integrity,extract_config=asdict(self.cfg),
             z_range_m=[float(data[:,2].min()),float(data[:,2].max())] if len(data) else [0,0])
         summary["source_id"]=None if self.live else self.src.name
+        if self.dynamic:
+            summary.update(roi_stats=self.extra.get("roi_stats"),roi_dark=bool(self.job.no_light))
+            if self.live:
+                summary["motor_native_timing"]=self.timing
+        summary["epipolar_diagnostics"]=self.dy_info
+        qc=summary["quality"]=stability.quality_gate(summary)
+        # A failed/empty reconstruction must not discard the only image set.
+        summary.update(save_mode=actual,requested_save_mode=self.save_mode)
+        self.extra.update(save_mode=actual,requested_save_mode=self.save_mode)
+        if actual=="compact":
+            self.extra.pop("records",None)
+            summary.pop("frame_point_counts",None)
         summary["background"]="temporal_median" if self.bg else ("dark_mean_3" if self.job.dark_reference else "off")
         self.extra.update(engine_version="2.0",scan_id=self.sid,session_dir=str(self.final),triggers_fired=n,pairs_saved=w,integrity=integrity,
             reconstruction=summary,calibration_sha256=self.calib_hash,libraries=self.lib_hash,
             background="temporal_median" if self.bg else ("dark_mean_3" if self.job.dark_reference else "off"),source_dy=self.source_dy,
             epipolar_dy_full_px=summary["epipolar_dy_full_px"],measured_epipolar_dy_px=summary["measured_epipolar_dy_px"],
             epipolar_dy_verified=summary["epipolar_dy_verified"],epipolar_auto_realigned=summary["epipolar_auto_realigned"],
-            v2_mode="live" if self.live else "replay",pool_slots=self.job.slots,pool_peak=live_q)
+            v2_mode="live" if self.live else "replay",pool_slots=self.live_slots,pool_peak=live_q)
+        if self.live:
+            self.extra["camera_diagnostics"]=stability.cameras(self.path)
+        self.perf.update(commit_s=round(time.monotonic()-start,4),to_metadata_s=round(time.monotonic()-self.t0,4))
+        summary["performance"]=self.perf
+        cleanup=time.monotonic()
         save(self.path/"reconstruct_summary.json",summary)
         save(self.path/"manifest.json",self.extra)
         self.check()
-        stream.unlink()
         self.path.rename(self.final)
-        self.send("done",f"完成 {w} 对，{len(data)} 点 · "+("需复核" if qc["flags"] else "已通过初筛"),True,
+        note=""
+        try:
+            (self.final/"stream.bin").unlink()
+        except OSError as exc:
+            note=f" · 结果已保存，诊断收尾未完成 {exc}"
+        if self.live:
+            try:
+                if not self.job.no_light:storage.finalize_mode(self.final,actual)
+                if self.dy_verified and len(data) and not qc["flags"]:
+                    write_dy_cache(self.dy_key,self.measured_dy)
+                if actual!=self.save_mode:
+                    note=" · 空点云，已保留原图"
+                if len(data):
+                    removed=storage.auto_prune(RESULTS,self.final)
+                    if removed:
+                        note=f" · 已按策略清理 {removed} 组历史原图"
+            except (OSError,ValueError) as exc:
+                traceback.print_exc()
+                note=f" · 点云已保存，存储整理未完成：{exc}"
+        self.perf.update(finalize_s=round(time.monotonic()-cleanup,4),total_s=round(time.monotonic()-self.t0,4))
+        try:self.checkpoint("done")
+        except OSError as exc:note+=f" · 诊断写入失败 {exc}"
+        msg=f"完成 {w} 对，{len(data)} 点 · "+("需复核" if qc["flags"] else "已通过初筛")+note
+        if self.dynamic and self.live:
+            rs=self.extra["roi_stats"]
+            if self.job.no_light:msg=f"关光诊断完成 {w} 对"
+            msg+=f" · 切换 {rs['switches']} 次 · 触发 σ {rs['t_trigger_mono']['all']['sd_us']:.1f} μs"
+            edge=rs['t_trigger_mono']['switch']
+            if edge:msg+=f" · 切换最大偏差 {edge['max_error_us']:.1f} μs"
+        self.send("done",msg,True,
+                  performance=self.perf,
                   triggers_fired=n,pairs_saved=w,progress_pct=100,last_integrity=integrity,quality=qc,points=len(data),queue_peak=live_q,
                   epipolar_dy_full_px=summary["epipolar_dy_full_px"],
                   measured_epipolar_dy_px=summary["measured_epipolar_dy_px"],
@@ -575,5 +921,14 @@ if __name__=="__main__":
     signal.signal(signal.SIGTERM,lambda *_:task.stop.set())
     try:task.run()
     except Exception as e:
+        if hasattr(task,"stderr_fd"):
+            os.dup2(task.stderr_fd,2)
+            detail=stability.small_text(task.path/"native.log")
+            if detail:print(detail,file=sys.stderr)
+        phase="cancelled" if task.stop.is_set() else "error"
+        try:
+            task.checkpoint(phase,e)
+        except Exception:
+            traceback.print_exc()
         traceback.print_exc()
-        task.send("cancelled" if task.stop.is_set() else "error",str(e)[:600],True,last_error=str(e)[:600])
+        task.send(phase,str(e)[:600],True,last_error=str(e)[:600],diagnostics=bool(task.diag))

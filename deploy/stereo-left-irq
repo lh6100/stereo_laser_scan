@@ -1,0 +1,39 @@
+#!/bin/sh
+# Keep USB router interrupts away from the CPU6 pulse thread and CPU7 motor loop.
+set -eu
+state=/run/stereo-left-00EB7BF2.irq
+case "$1" in
+  add)
+    nic="/sys/class/net/$INTERFACE"
+    [ "$(cat "$nic/address")" = 9c:69:d3:eb:7b:f2 ]
+    usb=$(readlink -f "$nic/device/..")
+    [ "$(cat "$usb/serial")" = 00EB7BF2 ]
+    [ "$(cat "$usb/bConfigurationValue")" = 2 ]
+    [ "$(cat /sys/devices/system/cpu/cpu3/online)" = 1 ]
+    # The xHCI IRQ is named for the USB 2 root hub on this controller.
+    for hub in "$usb"/../../usb*; do
+      [ "$(cat "$hub/speed")" = 480 ] || continue
+      name="xhci-hcd:${hub##*/}"
+      for dir in /proc/irq/[0-9]*/"$name"; do
+        [ -d "$dir" ] || continue
+        file="${dir%/*}/smp_affinity_list"
+        if [ ! -e "$state" ]; then
+          printf '%s %s %s %s\n' "$IFINDEX" "$name" "$file" "$(cat "$file")" > "$state"
+        fi
+        echo 3 > "$file"
+        exit 0
+      done
+    done
+    exit 1
+    ;;
+  remove)
+    [ -f "$state" ] || exit 0
+    read -r idx name file previous < "$state"
+    [ "$idx" = "$IFINDEX" ] || exit 0
+    if [ -d "${file%/*}/$name" ] && [ "$(cat "$file")" = 3 ]; then
+      echo "$previous" > "$file"
+    fi
+    rm -f "$state"
+    ;;
+  *) exit 2 ;;
+esac

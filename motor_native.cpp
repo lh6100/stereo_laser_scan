@@ -226,7 +226,23 @@ int read_control(int fd, std::int64_t now, std::int64_t& heartbeat) {
     return now - heartbeat > heartbeat_timeout ? -5 : 0;
 }
 
-int run_loop(int can_fd, int report_fd, const Config& config, Feedback feedback, Timing& timing, v2::Hooks* hooks=nullptr, Trace* trace=nullptr, bool mit=false, bool fixed=false) {
+// Rig-specific, bounded torque table indexed by the continuous command.
+// Never index by quantized feedback (it can jump backwards at low speed).
+struct Ripple {
+    const double* table;
+    double* logged;
+    static constexpr int bins=2048;
+    static constexpr double lo=-.897803, hi=-.372511;
+    double at(double pos,const Config& c) const {
+        const double u=std::clamp((pos-lo)*bins/(hi-lo),0.,double(bins));
+        const int i=std::min(int(u),bins-1);
+        const double margin=std::min(pos-c.left,c.right-pos)-.175*c.speed;
+        const double a=std::clamp(margin/.006,0.,1.);
+        return a*a*(3-2*a)*(table[i]+(u-i)*(table[i+1]-table[i]));
+    }
+};
+
+int run_loop(int can_fd, int report_fd, const Config& config, Feedback feedback, Timing& timing, v2::Hooks* hooks=nullptr, Trace* trace=nullptr, bool mit=false, bool fixed=false, const Ripple* ripple=nullptr) {
     const auto period = static_cast<std::int64_t>(config.period * second);
     const auto started = monotonic_ns();
     auto last_tick = started;
@@ -312,7 +328,15 @@ int run_loop(int can_fd, int report_fd, const Config& config, Feedback feedback,
             can_frame frame{};
             double target, ceiling = 0;
             if (mit) {
-                frame = servo_frame(config, position, path.velocity(), torq_integral);
+                double ff=torq_integral;
+                if(ripple && path.scanning) {
+                    if(feedback_age>5000000 || std::abs(position-feedback.position)>.004 ||
+                       std::abs(feedback.velocity)>.35 || std::abs(feedback.torque)>1.) return -11;
+                    const double delta=ripple->at(position,config);
+                    ff=std::clamp(ff+delta,-ff_cap,ff_cap);
+                    ripple->logged[trace->count]=ff-torq_integral;
+                }
+                frame = servo_frame(config, position, path.velocity(), ff);
                 int code = (frame.data[0] << 8) | frame.data[1];
                 if (fixed && path.scanning) code = count.tick(code);
                 // Both edge setpoints must be representable inside the software limits.
@@ -434,16 +458,18 @@ extern "C" int motor_native_scan(int can_fd, int report_fd, const Config* config
 }
 
 static int traced_motion(bool mit, bool fixed, int can_fd, int report_fd, const Config* config,
-                             const Feedback* initial, Timing* timing, v2::Hooks* h, Trace* trace) {
+                             const Feedback* initial, Timing* timing, v2::Hooks* h, Trace* trace, const Ripple* ripple=nullptr) {
     *timing = {};
     if (!trace || !trace->rows || !trace->capacity || trace->count ||
         !config->use_limits || !valid(*config) || config->left < config->lower ||
         config->right > config->upper || initial->status != 1 ||
         !std::isfinite(initial->position) || !std::isfinite(initial->unwrapped) ||
         !std::isfinite(initial->timestamp)) return -1;
+    const bool allowed_period = config->period == 0.001 ||
+        (!fixed && (config->period == 0.002 || config->period == 0.004 || config->period == 0.005));
     if (mit && (config->lower < -config->pmax || config->upper > config->pmax ||
-                config->period != 0.001 || config->speed*config->period*65535 > 2*config->pmax)) return -1;
-    int status = run_loop(can_fd, report_fd, *config, *initial, *timing, h, trace, mit, fixed);
+                !allowed_period || config->speed*config->period*65535 > 2*config->pmax)) return -1;
+    int status = run_loop(can_fd, report_fd, *config, *initial, *timing, h, trace, mit, fixed, ripple);
     if (h) h->off(h->ctx);
     can_frame disable{};
     disable.can_id = (mit ? 0 : 0x100) + config->motor_id;
@@ -462,4 +488,16 @@ extern "C" int motor_pos_vel(int fd, int report, const Config* cfg, const Feedba
 extern "C" int motor_mit_rt(int fd, int report, const Config* cfg, const Feedback* initial,
                             Timing* timing, v2::Hooks* h, Trace* trace, int fixed) {
     return traced_motion(true, fixed != 0, fd, report, cfg, initial, timing, h, trace);
+}
+
+extern "C" int motor_mit_ripple(int fd, int report, const Config* cfg, const Feedback* initial,
+        Timing* timing, v2::Hooks* h, Trace* trace, const double* table, int n, double* log) {
+    if(!table || n!=Ripple::bins+1 || !log || cfg->period!=.001 || cfg->speed!=.038 ||
+       cfg->lower!=Ripple::lo || cfg->upper!=Ripple::hi || cfg->kp!=400 || (cfg->kd!=1.2 && cfg->kd!=1.6) ||
+       cfg->tmax!=10 || cfg->pmax!=12.5 || cfg->vmax!=50) return -1;
+    for(int i=0;i<n;++i)
+        if(!std::isfinite(table[i]) || std::abs(table[i])>.10 ||
+           (i && std::abs(table[i]-table[i-1])>.06)) return -1;
+    Ripple map{table,log};
+    return traced_motion(true,false,fd,report,cfg,initial,timing,h,trace,&map);
 }

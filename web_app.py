@@ -220,7 +220,8 @@ class LiveCloudBuffer:
                 self._append_locked(merged, merged_rgb)
             return self._gen
 
-    def get_delta(self, scan_id: str, *, cursor: int = 0, client_gen: int = -1) -> Dict[str, Any]:
+    def get_delta(self, scan_id: str, *, cursor: int = 0, client_gen: int = -1,
+                  page_size: Optional[int] = None) -> Dict[str, Any]:
         with self._lock:
             if self._scan_id != scan_id:
                 return {
@@ -286,8 +287,13 @@ class LiveCloudBuffer:
             idx0 = bisect_right(self._cum_counts, start)
             prev_end = self._cum_counts[idx0 - 1] if idx0 > 0 else 0
             local_off = start - prev_end
-            xyz_slices = [self._chunks_xyz[idx0][local_off:]] + self._chunks_xyz[idx0 + 1 :]
-            rgb_slices = [self._chunks_rgb[idx0][local_off:]] + self._chunks_rgb[idx0 + 1 :]
+            end = tot if page_size is None else min(tot, start + max(1, page_size))
+            idx1 = bisect_right(self._cum_counts, end - 1)
+            xyz_slices = self._chunks_xyz[idx0:idx1+1]
+            rgb_slices = self._chunks_rgb[idx0:idx1+1]
+            for chunks in (xyz_slices, rgb_slices):
+                chunks[-1] = chunks[-1][:len(chunks[-1]) - (self._cum_counts[idx1] - end)]
+                chunks[0] = chunks[0][local_off:]
 
         xyz_cat = np.vstack(xyz_slices) if len(xyz_slices) > 1 else np.ascontiguousarray(xyz_slices[0], dtype="<f4")
         rgb_cat = np.vstack(rgb_slices) if len(rgb_slices) > 1 else np.ascontiguousarray(rgb_slices[0], dtype=np.uint8)
@@ -296,7 +302,7 @@ class LiveCloudBuffer:
             "active": True,
             "gen": cur_gen,
             "reset": reset,
-            "next_cursor": tot,
+            "next_cursor": end,
             "delta_points": int(len(xyz_cat)),
             "total_points": tot,
             "z_min_m": z_obs_min,
@@ -1554,6 +1560,9 @@ class ScannerWebService:
                 self._status["last_integrity"] = None
         self._live_cloud.clear_if(safe_id)
 
+    def _check_delete_locked(self, ids: List[str]) -> None:
+        """Subclasses can reject a locked selection before deleting any member."""
+
     def delete_scan(self, scan_id: str) -> Dict[str, Any]:
         """Safely delete a saved scan directory when the hardware pipeline is idle."""
         safe_id, _ = self._resolve_scan_dir(scan_id)
@@ -1561,6 +1570,7 @@ class ScannerWebService:
             raise RuntimeError("系统正在忙，请等待当前扫描或标定任务结束后再删除")
         try:
             self._wait_bg_png()
+            self._check_delete_locked([safe_id])
             self._delete_scan_dir_locked(safe_id)
             return {"ok": True, "deleted": safe_id}
         finally:
@@ -1585,6 +1595,7 @@ class ScannerWebService:
             raise RuntimeError("系统正在忙，请等待当前扫描或标定任务结束后再批量删除")
         try:
             self._wait_bg_png()
+            self._check_delete_locked(normalized)
             deleted: List[str] = []
             missing: List[str] = []
             for safe_id in normalized:
@@ -1632,7 +1643,11 @@ class ScannerWebService:
                 ply_path = os.path.join(scan_dir, "pointcloud.ply")
                 if getattr(self,"v2",False):
                     with open(os.path.join(scan_dir,"reconstruct_summary.json"),encoding="utf-8") as sf:
-                        gate=json.load(sf).get("quality",{})
+                        summary = json.load(sf)
+                        if summary.get("save_mode") == "compact":
+                            raise ValueError(f"{safe_id} 为精简模式，未保留融合所需的测量点云")
+                        from stability_v2 import quality_gate
+                        gate=quality_gate(summary)
                     if not gate.get("allow_fusion"):
                         raise ValueError(f"{safe_id} 未通过质量检查，禁止融合")
                     ply_path=os.path.join(scan_dir,"measured.ply")

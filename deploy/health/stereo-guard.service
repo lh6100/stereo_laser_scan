@@ -1,0 +1,27 @@
+[Unit]
+Description=NanoPi V2 power and service monitor
+After=local-fs.target systemd-pstore.service
+Before=stereo-v2-engine.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/stereo-guard.py monitor
+Restart=always
+RestartSec=5
+WatchdogSec=45
+TimeoutStopSec=8
+StateDirectory=stereo-guard
+StateDirectoryMode=0700
+RuntimeDirectory=stereo-guard
+RuntimeDirectoryPreserve=restart
+CPUAffinity=0 1 2 3
+Nice=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+RestrictAddressFamilies=AF_UNIX AF_INET
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -67,7 +67,10 @@ class TestV2(unittest.TestCase):
             self.assertFalse(f.complete)
             self.assertEqual(f.received_packets,2)
 
-    def test_dark_reference(self):
+    def test_dark_bank(self):
+        self.test_dark_reference(True)
+
+    def test_dark_reference(self,bank=False):
         # Trigger the three reference pairs through the same receiver paths using loopback peers.
         lib=library()
         with tempfile.TemporaryDirectory() as name:
@@ -79,6 +82,10 @@ class TestV2(unittest.TestCase):
             j=Job(w=40,h=30,rw=30,rh=40,slots=4,workers=1,out=os.fsencode(root),source=b"",
                   step=.0015,min_dt=.02,first=-.01,last=.020,speed=.025,exposure=.001,dark_reference=1)
             j.left,j.right=[c._native_rx_handle for c in cams]
+            if bank:
+                raw=np.zeros((5,2,30,40),np.uint8)
+                j.bank=raw.ctypes.data
+                j.bank_frames=4
             def emit():
                 with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
                     for i in [1,2,3]:
@@ -97,6 +104,11 @@ class TestV2(unittest.TestCase):
                 self.assertIsNotNone(lib.engine_finish(ptr,ct.byref(miss)))
                 lib.engine_free(ptr)
                 import cv2
+                self.assertEqual(os.pread(j.laser,1,0),b'0')
+                if bank:
+                    self.assertTrue((raw[-1]==20).all())
+                    self.assertFalse(list(root.glob("*.png")))
+                    return
                 for side in ("left","right"):
                     a=cv2.imread(str(root/("background_"+side+".png")),0)
                     self.assertTrue((a==20).all())
@@ -117,7 +129,26 @@ class TestV2(unittest.TestCase):
             with self.subTest(period=period):
                 self.test_control_to_camera_to_storage("MIT_RT",timed=period)
 
-    def test_control_to_camera_to_storage(self,position=False,timed=False):
+    def test_frequency_selection(self):
+        from pos_vel import motor_period
+        for mode,hz in [("MIT_RT",300), ("MIT_RT", "500"), ("MIT_RT_COUNT",250), ("POS_VEL",200)]:
+            with self.assertRaises(ValueError):
+                motor_period(mode,hz)
+
+    @unittest.skipUnless(os.getenv("STEREO_TEST_TIME_RT")=="1", "requires CPU 6 and FIFO 30")
+    def test_mit_frequency_sweep(self):
+        for hz in (1000,500,250,200):
+            with self.subTest(hz=hz):
+                self.test_control_to_camera_to_storage("MIT_RT",timed=.04125,hz=hz)
+
+    def test_memory_ring(self):
+        self.test_control_to_camera_to_storage("MIT_RT",bank=True)
+
+    def test_memory_and_async_png(self):
+        self.test_control_to_camera_to_storage("MIT_RT",bank="png")
+
+    def test_control_to_camera_to_storage(self,position=False,timed=False,hz=1000,bank=False):
+        from pos_vel import motor_period
         from motor_driver import Telemetry
         lib=library()
         tmp=tempfile.TemporaryDirectory()
@@ -130,6 +161,14 @@ class TestV2(unittest.TestCase):
             cam.start_acquisition()
         j=Job(w=40,h=30,rw=30,rh=40,slots=6,workers=2,out=os.fsencode(root),source=b"",
               step=.0015,min_dt=.02,first=-.01,last=.020,speed=.025,exposure=.001)
+        raw=np.zeros((129,2,30,40),np.uint8)
+        black=np.full((30,40),8,np.uint8)
+        j.bg_l=j.bg_r=black.ctypes.data
+        if bank:
+            j.bank=raw.ctypes.data
+            j.bank_frames=128
+            if bank=="png":j.encoders=4
+        else:j.encoders=2
         if timed:
             j.clocked=1
             j.min_dt=timed
@@ -168,11 +207,11 @@ class TestV2(unittest.TestCase):
                         idx+=1
                         tick=int((time.monotonic()-t)*1e8)
                         for cam in cams:
-                            _send_gvsp_frame(sock,cam._rx_sock.getsockname()[1],40,30,464,np.zeros((30,40),np.uint8),idx,tick)
+                            _send_gvsp_frame(sock,cam._rx_sock.getsockname()[1],40,30,464,np.full((30,40),idx,np.uint8),idx,tick)
             ts=[threading.Thread(target=f) for f in (emit,sim.emulate)]
             for t in ts:t.start()
             try:
-                conf=Config(j.first,j.last,j.speed,.3,.05,4,.001,240,4.2,12.5,50,10,1,-.1,.1,1,True)
+                conf=Config(j.first,j.last,j.speed,.3,.05,4,motor_period(position,hz),240,4.2,12.5,50,10,1,-.1,.1,1,True)
                 initial=Telemetry(1,0,1,"enabled",-.01,-.01,0,0,30,30,time.monotonic(),1)
                 if position:
                     from motor_native import Trace,Cycle
@@ -180,7 +219,13 @@ class TestV2(unittest.TestCase):
                     path.mit_rt=not path.pos_vel
                     path.fixed_count=position=="MIT_RT_COUNT"
                     path.trace=Trace((Cycle*4100)(),4100,0)
-                _run_thread(_load_library(),client,conf,initial,path,lambda:False,None,0)
+                try:
+                    _run_thread(_load_library(),client,conf,initial,path,lambda:False,None,0)
+                except RuntimeError as exc:
+                    if lib.engine_progress(ptr,stats):
+                        detail = lib.engine_finish(ptr,ct.byref(ct.c_int()))
+                        raise RuntimeError(f"{exc} / {detail!r}") from exc
+                    raise
                 if position:
                     from pos_vel import dump_cycles
                     dump_cycles(root/"cycles.csv",path.trace)
@@ -196,7 +241,9 @@ class TestV2(unittest.TestCase):
                             self.assertEqual(set(b-a for a,b in zip(codes,codes[1:])),{0,1})
                     self.assertEqual(sum(r.skipped for r in rows),path.native_timing["missed"])
                     self.assertTrue(all(r.sent and r.send_end_ns>=r.send_start_ns>=r.wake_ns for r in rows))
-                self.assertGreater(path.native_timing['ticks'],1000)
+                self.assertEqual(path.native_timing['target_hz'],hz)
+                self.assertGreater(path.native_timing['ticks'],hz)
+                self.assertLess(path.native_timing['ticks'],2*hz)
                 miss=ct.c_int()
                 err=lib.engine_finish(ptr,ct.byref(miss))
                 self.assertIsNone(err)
@@ -215,8 +262,17 @@ class TestV2(unittest.TestCase):
                     self.assertTrue(np.all(rows["gpio_write_us"]>=0))
                     self.assertGreaterEqual(np.min(np.diff(edges)),timed-.00020001)
                     self.assertLess(np.max(np.abs(np.diff(edges)-timed)),.0005)
-                self.assertEqual(stats[0],len(list((root/"left").glob("*.png"))))
-                self.assertEqual(stats[0],len(list((root/"right").glob("*.png"))))
+                import cv2
+                metrics=(ct.c_double*10)()
+                lib.engine_metrics(ptr,metrics)
+                self.assertEqual(metrics[0],stats[0])
+                self.assertEqual(metrics[1],0 if bank is True else stats[0])
+                self.assertTrue(0<metrics[3]<=j.slots)
+                for k,side in enumerate(("left","right")):
+                    self.assertEqual(metrics[1],len(list((root/side).glob("*.png"))))
+                    for i in range(stats[0]):
+                        im=raw[i,k] if bank is True else cv2.imread(str(root/side/f"{i+1:04d}.png"),0)
+                        self.assertTrue((im==i+1).all())
                 self.assertEqual(sim.commands[-1][1],DISABLED)
                 self.assertEqual(os.pread(j.laser,1,0),b"0")
                 self.assertEqual(os.pread(j.pulse,1,0),b"0")
@@ -224,3 +280,13 @@ class TestV2(unittest.TestCase):
                 end.set();sim.done.set()
                 for t in ts:t.join(1)
                 lib.engine_free(ptr)
+            from stability_v2 import cameras
+            for side,diag in cameras(root).items():
+                self.assertEqual(diag["complete"],stats[0],side)
+                self.assertEqual(diag["timeouts"]+diag["invalid"],0,side)
+            self.assertEqual(len(cameras(root)),2)
+            self.sim_result = dict(pairs=int(stats[0]), missed=path.native_timing['missed'],
+                                   max_interval_ms=path.native_timing['max_interval_ms'])
+            if timed:
+                self.sim_result.update(sd_us=float(np.std(np.diff(edges))*1e6),
+                    max_error_us=float(np.max(np.abs(np.diff(edges)-timed))*1e6))
